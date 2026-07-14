@@ -1,0 +1,20 @@
+{
+  "name": "feishu-local-marketplace",
+  "interface": {
+    "displayName": "Feishu Local"
+  },
+  "plugins": [
+    {
+      "name": "feishu-local",
+      "source": {
+        "source": "local",
+        "path": "./plugins/feishu-local"
+      },
+      "policy": {
+        "installation": "INSTALLED_BY_DEFAULT",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

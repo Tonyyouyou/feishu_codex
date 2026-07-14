@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "larkCli": {
+    "package": "@larksuite/cli",
+    "version": "1.0.69",
+    "skillsVersion": "1.0.69",
+    "source": "https://github.com/larksuite/cli",
+    "release": "https://github.com/larksuite/cli/releases/tag/v1.0.69",
+    "commit": "4e44e51beff0a8081714de0fe8747a2b1b7c2b9e",
+    "resolvedAt": "2026-07-14",
+    "bundledSkills": true,
+    "license": "THIRD_PARTY_NOTICES/larksuite-cli-LICENSE.txt",
+    "skills": [
+      "lark-shared",
+      "lark-doc",
+      "lark-sheets",
+      "lark-drive",
+      "lark-wiki"
+    ]
+  }
+}

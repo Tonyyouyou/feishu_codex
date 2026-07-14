@@ -1,0 +1,34 @@
+{
+  "name": "feishu-local",
+  "version": "0.1.0+codex.local-20260714-000000",
+  "description": "Read and edit personal Feishu documents, spreadsheets, Drive files, and Wiki content through the local lark-cli installation.",
+  "author": {
+    "name": "Personal"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "documents",
+    "spreadsheets",
+    "local"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Feishu Local",
+    "shortDescription": "Edit personal Feishu docs and sheets locally",
+    "longDescription": "Uses the official lark-cli and per-Mac user authorization to read and edit Feishu Docs, Sheets, Drive, and Wiki content without a custom cloud service.",
+    "developerName": "Personal",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write",
+      "Local"
+    ],
+    "defaultPrompt": [
+      "Read this Feishu document and summarize it.",
+      "Update this Feishu document while preserving its structure.",
+      "Inspect and edit this Feishu spreadsheet."
+    ],
+    "brandColor": "#246BCE"
+  }
+}

@@ -1,0 +1,2 @@
+# Preserve the exact formatting of skills vendored from larksuite/cli tags.
+plugins/feishu-local/skills/lark-*/** -whitespace
