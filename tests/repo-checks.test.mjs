@@ -179,6 +179,8 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 缺少: 自定义 Claude 插件目录/);
   writeFileSync(readme, readmeText.replace("只有确认记录文件不存在时才视为没有记录", "读不到记录就视为没有记录"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: 记录读取失败按无法确认处理/);
+  writeFileSync(readme, readmeText.replace("这两个变量是相对路径时，每个 Claude 进程按自己的工作目录解析", "相对路径按当前目录解析"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 相对配置目录时保留安装副本/);
   writeFileSync(readme, `${readmeText}\n也可以运行 claude plugin marketplace remove feishu-local --scope user。\n`);
   assert.match(checkReadme(repo).join("\n"), /README 不应让用户手动移除 feishu-local marketplace/);
 

@@ -154,15 +154,22 @@ function shellQuote(value) {
 }
 
 // The root under which Claude keeps its plugin records and files, as the CLI
-// resolves it (checked with 2.1.281): CLAUDE_CODE_PLUGIN_CACHE_DIR when set,
-// with "~" expanded to HOME and a relative value taken from the current
-// directory; otherwise <config dir>/plugins. A relative value is not `exact`:
-// each Claude process resolves it from its own directory.
+// resolves it (checked with 2.1.281). CLAUDE_CODE_PLUGIN_CACHE_DIR wins when
+// set, with "~" expanded to HOME; otherwise <CLAUDE_CONFIG_DIR>/plugins, where
+// CLAUDE_CONFIG_DIR is taken literally (no "~" expansion), or
+// HOME/.claude/plugins. A relative value resolves from the current directory
+// and is not `exact`: each Claude process resolves it from its own directory.
+// `variable` and `raw` name the setting that decided the root.
 function pluginsRoot() {
-  const value = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
-  if (!value) return { path: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "plugins"), exact: true };
-  if (value === "~" || value.startsWith("~/")) return { path: join(homedir(), value.slice(1)), exact: true };
-  return { path: resolve(value), exact: isAbsolute(value) };
+  const cache = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+  if (cache) {
+    const variable = "CLAUDE_CODE_PLUGIN_CACHE_DIR";
+    if (cache === "~" || cache.startsWith("~/")) return { path: join(homedir(), cache.slice(1)), exact: true, variable, raw: cache };
+    return { path: resolve(cache), exact: isAbsolute(cache), variable, raw: cache };
+  }
+  const config = process.env.CLAUDE_CONFIG_DIR;
+  if (!config) return { path: join(homedir(), ".claude", "plugins"), exact: true, variable: null, raw: null };
+  return { path: join(resolve(config), "plugins"), exact: isAbsolute(config), variable: "CLAUDE_CONFIG_DIR", raw: config };
 }
 
 // One of Claude's plugin record files. Only a confirmed absence (ENOENT) under
@@ -619,6 +626,17 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
     log(`[WARN] ${reason}。\n${fix}${fix ? "然后" : ""}重新运行 uninstall.command，由安装器再次检查是否还有 Claude Code 注册在使用 ${pluginPath}。`);
     return { keepSource: true, reason };
   };
+  // With a relative plugins root, records found or missing here say nothing
+  // about Claude started from another directory, so the copy is never deleted.
+  const root = pluginsRoot();
+  const rootFix = root.exact ? "" : `把 ${root.variable} 设为原配置位置的绝对路径，`;
+  const settle = (result) => {
+    if (result.keepSource || root.exact) return result;
+    return keep(
+      `Claude Code 的插件记录位置由相对路径 ${root.variable}=${root.raw} 决定，会随启动 Claude Code 时的工作目录变化，无法确认其他工作目录中的 Claude Code 是否仍在使用 ${pluginPath}`,
+      rootFix,
+    );
+  };
   const decideSource = (marketplaces, offline) => {
     const { dependents, unknown } = sourceDependents(marketplaces, pluginPath);
     const cliFix = offline ? "把 claude 加入 PATH（或安装 Claude Code CLI），" : "";
@@ -638,8 +656,8 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
 
   if (!claude) {
     const recorded = recordedMarketplaces();
-    if (!recorded.list) return keep(`未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录 ${recorded.path}`, "把 claude 加入 PATH（或安装 Claude Code CLI），");
-    return decideSource(recorded.list, true);
+    if (!recorded.list) return keep(`未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录 ${recorded.path}`, `${rootFix}把 claude 加入 PATH（或安装 Claude Code CLI），`);
+    return settle(decideSource(recorded.list, true));
   }
 
   const readFix = "确认 `claude plugin list --json` 与 `claude plugin marketplace list --json` 能正常运行，";
@@ -650,9 +668,9 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
   const own = marketplaces.find((item) => item?.name === CLAUDE_MARKETPLACE_NAME);
   if (own && !pointsAt(own, pluginPath)) {
     log(`Claude Code marketplace ${CLAUDE_MARKETPLACE_NAME} 指向 ${marketplaceLocation(own) ?? "未知位置"}，不是本安装副本，保持不变。`);
-    return decideSource(marketplaces.map(marketplaceRecord), false);
+    return settle(decideSource(marketplaces.map(marketplaceRecord), false));
   }
-  if (!own) return decideSource(marketplaces.map(marketplaceRecord), false);
+  if (!own) return settle(decideSource(marketplaces.map(marketplaceRecord), false));
 
   if (plugins.some((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user")) {
     const removed = runClaude(claude, ["plugin", "uninstall", CLAUDE_PLUGIN_ID, "--scope", "user"]);
@@ -691,7 +709,7 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
     return keep(`未能确认 marketplace ${CLAUDE_MARKETPLACE_NAME} 已移除`);
   }
   log(`已从 Claude Code 移除 ${CLAUDE_PLUGIN_ID} 及其 marketplace。`);
-  return decideSource(afterRemoval.map(marketplaceRecord), false);
+  return settle(decideSource(afterRemoval.map(marketplaceRecord), false));
 }
 
 // Read-only status for `doctor`. Never fails the diagnosis.

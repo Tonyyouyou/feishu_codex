@@ -23,8 +23,8 @@ import {
 const SECRET_MARKERS = ["super-secret-token", "super-secret-device-code"];
 const CLAUDE_ID = "feishu-local@feishu-local";
 
-function runManager(env, command, manager = MANAGER) {
-  const result = spawnSync(process.execPath, [manager, command], { cwd: ROOT, env, encoding: "utf8" });
+function runManager(env, command, manager = MANAGER, cwd = ROOT) {
+  const result = spawnSync(process.execPath, [manager, command], { cwd, env, encoding: "utf8" });
   const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
   for (const marker of SECRET_MARKERS) assert.equal(output.includes(marker), false, `${command} leaked ${marker}`);
   return { ...result, output };
@@ -775,6 +775,42 @@ try {
   assert.equal(hintLocked.status, 0, hintLocked.output);
   assert.deepEqual(hintSteps(hintLocked.output), ["add", "update"]);
   assert.match(hintLocked.output, /如果提示插件尚未安装，再运行：\n {2}claude plugin install feishu-local@feishu-local --scope user/);
+
+  // A relative CLAUDE_CONFIG_DIR, taken literally (no "~" expansion) from each
+  // process's cwd, cannot show that no Claude started elsewhere uses the copy.
+  for (const [label, config] of [["relative-config", "relative-config"], ["tilde-config", "~/custom-config"]]) {
+    const run = installedScenario(`uninstall-${label}`, { claude: false });
+    const otherCwd = join(sandbox, `uninstall-${label}`, "other cwd");
+    mkdirSync(otherCwd, { recursive: true });
+    const env = { ...run.env, CLAUDE_CONFIG_DIR: config };
+    const result = runManager(env, "uninstall", MANAGER, otherCwd);
+    assertKept(result, env, run.installedCopy, new RegExp(`无法读取 Claude Code 的 marketplace 记录 .+other cwd/${config.replace(".", "\\.")}/plugins/known_marketplaces\\.json`));
+    assert.match(result.output, new RegExp(`把 CLAUDE_CONFIG_DIR 设为原配置位置的绝对路径`));
+  }
+  // With the CLI too: at another cwd it reports nothing, which proves nothing.
+  const relativeWithCli = installedScenario("uninstall-relative-config-cli");
+  editState(relativeWithCli.env, (value) => {
+    value.marketplaces = [];
+    value.plugins = [];
+  });
+  const relativeCliCwd = join(sandbox, "uninstall-relative-config-cli", "other cwd");
+  mkdirSync(relativeCliCwd, { recursive: true });
+  const relativeCliEnv = { ...relativeWithCli.env, CLAUDE_CONFIG_DIR: "relative-config" };
+  assertKept(
+    runManager(relativeCliEnv, "uninstall", MANAGER, relativeCliCwd),
+    relativeCliEnv,
+    relativeWithCli.installedCopy,
+    /Claude Code 的插件记录位置由相对路径 CLAUDE_CONFIG_DIR=relative-config 决定/,
+  );
+  // The update hint under a relative config treats a missing record as unknown.
+  const relativeHint = scenario("manual-hints-relative-config", { claude: false });
+  const relativeHintManager = join(copyRepository(join(sandbox, "manual-hints-relative-config", "clone")), "plugins", "feishu-local", "scripts", "manager.mjs");
+  const relativeHintCwd = join(sandbox, "manual-hints-relative-config", "other cwd");
+  mkdirSync(relativeHintCwd, { recursive: true });
+  const relativeHintResult = runManager({ ...relativeHint.env, CLAUDE_CONFIG_DIR: "relative-config" }, "update", relativeHintManager, relativeHintCwd);
+  assert.equal(relativeHintResult.status, 0, relativeHintResult.output);
+  assert.deepEqual(hintSteps(relativeHintResult.output), ["add", "update"]);
+  assert.match(relativeHintResult.output, /如果提示插件尚未安装，再运行：\n {2}claude plugin install feishu-local@feishu-local --scope user/);
 
   // Without the CLI the same catalog check runs over known_marketplaces.json.
   const noCliForeign = installedScenario("uninstall-no-cli-foreign", { claude: false });
