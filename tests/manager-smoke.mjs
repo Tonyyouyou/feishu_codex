@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -629,6 +629,116 @@ try {
   catalogCase("unknown-object", besideCopy(entry({ source: "directory", path: "./feishu-local" })), /无法确认 consumer@unknown-object-mkt（无法识别的 source）是否使用/);
   // Fetched sources load from Claude's cache and do not keep the copy.
   catalogCase("fetched", besideCopy(entry({ source: "github", repo: "example/consumer" })), null);
+
+  // A local plugin whose own tree links into the copy: the whole tree counts,
+  // not only the path to its root.
+  const consumerIn = (root, links) => {
+    const dir = join(root, "consumer");
+    writePlugin(dir);
+    for (const [path, target] of links) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      symlinkSync(target, join(dir, path));
+    }
+    return { root, catalog: entry("./consumer") };
+  };
+  const internalLink = (run) => consumerIn(dirname(run.installedCopy), [["skills", "../feishu-local/skills"]]);
+  catalogCase("internal-link", internalLink, /consumer@internal-link-mkt 仍以 /);
+  catalogCase("internal-link", internalLink, /Claude Code 仍记录着指向 .+ 的 consumer@internal-link-mkt/, { claude: false });
+  catalogCase(
+    "file-link",
+    (run) => consumerIn(join(run.env.HOME, "file-root"), [["skills/doc/SKILL.md", join(run.installedCopy, "skills", "lark-doc", "SKILL.md")]]),
+    /consumer@file-link-mkt 仍以 /,
+  );
+  catalogCase(
+    "nested-dir-link",
+    (run) => consumerIn(join(run.env.HOME, "nested-root"), [["skills/deep/inner", join(run.installedCopy, "skills")]]),
+    /consumer@nested-dir-link-mkt 仍以 /,
+  );
+  // A link to an outside directory whose own tree links into the copy.
+  catalogCase(
+    "linked-tree",
+    (run) => {
+      const outside = join(run.env.HOME, "outside-tree");
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(join(run.installedCopy, "skills"), join(outside, "skills"));
+      return consumerIn(join(run.env.HOME, "linked-root"), [["vendor", outside]]);
+    },
+    /consumer@linked-tree-mkt 仍以 /,
+  );
+  // A source that contains the copy.
+  catalogCase("ancestor-source", besideCopy(entry(".")), /consumer@ancestor-source-mkt 仍以 /);
+  // Trees without any path through the copy do not keep it, including a link
+  // back to a directory already visited.
+  catalogCase(
+    "unrelated-tree",
+    (run) => {
+      const outside = join(run.env.HOME, "unrelated-outside");
+      writePlugin(outside);
+      return consumerIn(join(run.env.HOME, "unrelated-tree-root"), [["vendor", outside], ["again", "."]]);
+    },
+    null,
+  );
+  // Parts of a tree that cannot be read are unknown.
+  catalogCase(
+    "self-link",
+    (run) => consumerIn(join(run.env.HOME, "self-root"), [["self", "self"]]),
+    /无法确认 consumer@self-link-mkt（插件目录内容无法完整检查）是否使用/,
+  );
+  const lockedRoot = { dir: null };
+  catalogCase(
+    "locked-dir",
+    (run) => {
+      const built = consumerIn(join(run.env.HOME, "locked-root"), []);
+      lockedRoot.dir = join(built.root, "consumer", "locked");
+      mkdirSync(lockedRoot.dir, { mode: 0o000 });
+      return built;
+    },
+    /无法确认 consumer@locked-dir-mkt（插件目录内容无法完整检查）是否使用/,
+  );
+  chmodSync(lockedRoot.dir, 0o755);
+
+  // Without the CLI, Claude's records live under CLAUDE_CODE_PLUGIN_CACHE_DIR
+  // when it is set. `value` is the variable, `where` the directory the records
+  // are written to (null for none), `alsoDefault` a record in the default
+  // location that must be ignored.
+  const recordCase = (label, value, where, contents, expected, { alsoDefault = false } = {}) => {
+    const run = installedScenario(`uninstall-plugins-root-${label}`, { claude: false });
+    const knownFor = (copy) => JSON.stringify({ "feishu-local": { source: { source: "directory", path: copy }, installLocation: copy } });
+    const target = where?.(run);
+    if (target) {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, "known_marketplaces.json"), contents ?? knownFor(run.installedCopy));
+    }
+    if (alsoDefault) {
+      mkdirSync(join(run.env.CLAUDE_CONFIG_DIR, "plugins"), { recursive: true });
+      writeFileSync(join(run.env.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json"), knownFor(run.installedCopy));
+    }
+    const env = { ...run.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: typeof value === "function" ? value(run) : value };
+    const result = runManager(env, "uninstall");
+    if (expected) assertKept(result, env, run.installedCopy, expected);
+    else {
+      assert.equal(result.status, 0, result.output);
+      assert.equal(existsSync(run.installedCopy), false, `${label}: the copy must be deleted`);
+    }
+  };
+  const customRoot = (run) => join(dirname(run.env.CLAUDE_CONFIG_DIR), "custom plugins");
+  recordCase("custom", customRoot, customRoot, null, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
+  recordCase("custom-unreadable", customRoot, customRoot, "not-json", /无法读取 Claude Code 的 marketplace 记录 .+custom plugins\/known_marketplaces\.json/);
+  // The custom root decides even when the default location has a record.
+  recordCase("custom-missing", customRoot, null, null, null, { alsoDefault: true });
+  recordCase("tilde", "~/claude plugins", (run) => join(run.env.HOME, "claude plugins"), null, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
+  // A relative value depends on each Claude process's directory, so a missing
+  // record there proves nothing.
+  recordCase("relative", "feishu-local-test-missing-plugins-root", null, null, /无法读取 Claude Code 的 marketplace 记录 /);
+  // Manual hints read the install record from the same root.
+  const hintRoot = scenario("manual-hints-plugins-root", { claude: false });
+  const hintRootManager = join(copyRepository(join(sandbox, "manual-hints-plugins-root", "clone")), "plugins", "feishu-local", "scripts", "manager.mjs");
+  const hintRecordDir = join(sandbox, "manual-hints-plugins-root", "custom plugins");
+  mkdirSync(hintRecordDir, { recursive: true });
+  writeFileSync(join(hintRecordDir, "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [CLAUDE_ID]: [{ scope: "user", installPath: "/x", version: "0.1.0" }] } }));
+  const hintRootResult = runManager({ ...hintRoot.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: hintRecordDir }, "update", hintRootManager);
+  assert.equal(hintRootResult.status, 0, hintRootResult.output);
+  assert.deepEqual(hintSteps(hintRootResult.output), ["add", "update"]);
 
   // Without the CLI the same catalog check runs over known_marketplaces.json.
   const noCliForeign = installedScenario("uninstall-no-cli-foreign", { claude: false });

@@ -10,7 +10,7 @@
 // blocks the Codex side.
 
 import { constants as fsConstants } from "node:fs";
-import { accessSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -153,24 +153,34 @@ function shellQuote(value) {
   return `'${String(value).replaceAll("'", "'\\''")}'`;
 }
 
-function claudeConfigDir() {
-  return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+// The root under which Claude keeps its plugin records and files, as the CLI
+// resolves it (checked with 2.1.281): CLAUDE_CODE_PLUGIN_CACHE_DIR when set,
+// with "~" expanded to HOME and a relative value taken from the current
+// directory; otherwise <config dir>/plugins. A relative value is not `exact`:
+// each Claude process resolves it from its own directory.
+function pluginsRoot() {
+  const value = process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR;
+  if (!value) return { path: join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "plugins"), exact: true };
+  if (value === "~" || value.startsWith("~/")) return { path: join(homedir(), value.slice(1)), exact: true };
+  return { path: resolve(value), exact: isAbsolute(value) };
 }
 
-// A JSON file Claude keeps under its config directory.
-function readClaudeJson(...parts) {
-  const path = join(claudeConfigDir(), ...parts);
-  if (!existsSync(path)) return { state: "missing", value: null };
+// One of Claude's plugin record files. A missing file counts as unreadable
+// when the root is not exact, since another Claude process may keep it elsewhere.
+function readPluginRecord(name) {
+  const root = pluginsRoot();
+  const path = join(root.path, name);
+  if (!existsSync(path)) return { path, state: root.exact ? "missing" : "unreadable", value: null };
   try {
-    return { state: "ok", value: JSON.parse(readFileSync(path, "utf8")) };
+    return { path, state: "ok", value: JSON.parse(readFileSync(path, "utf8")) };
   } catch {
-    return { state: "unreadable", value: null };
+    return { path, state: "unreadable", value: null };
   }
 }
 
 // Whether Claude records a user-scope install of this plugin; null when unknown.
 function recordedUserInstall() {
-  const installed = readClaudeJson("plugins", "installed_plugins.json");
+  const installed = readPluginRecord("installed_plugins.json");
   if (installed.state === "missing") return false;
   if (installed.state === "unreadable") return null;
   const entries = installed.value?.plugins?.[CLAUDE_PLUGIN_ID];
@@ -416,13 +426,70 @@ function marketplaceRecord(entry) {
   };
 }
 
-// Without the CLI, Claude's own record is the only inventory. An empty list
-// means Claude never registered a marketplace; null means it is unreadable.
+// Without the CLI, Claude's own record is the only inventory. `list` is empty
+// when Claude never registered a marketplace and null when the record cannot
+// be read.
 function recordedMarketplaces() {
-  const known = readClaudeJson("plugins", "known_marketplaces.json");
-  if (known.state === "missing") return [];
-  if (known.state === "unreadable" || typeof known.value !== "object" || known.value === null) return null;
-  return Object.entries(known.value).map(([name, entry]) => marketplaceRecord({ ...entry, name }));
+  const known = readPluginRecord("known_marketplaces.json");
+  if (known.state === "missing") return { path: known.path, list: [] };
+  if (known.state === "unreadable" || typeof known.value !== "object" || known.value === null) return { path: known.path, list: null };
+  return { path: known.path, list: Object.entries(known.value).map(([name, entry]) => marketplaceRecord({ ...entry, name })) };
+}
+
+const MAX_TREE_ENTRIES = 20000;
+
+// Whether anything a local plugin directory contains uses the entry
+// `targetId`: the entry itself inside the tree (the directory is its
+// ancestor), or a link anywhere in the tree, checked with resolvesThrough
+// before the directory it reaches is walked in turn. Directories are visited
+// once by physical identity; `.git` is skipped. Null when part of the tree
+// cannot be read, a link cannot be resolved, or the tree has more than
+// MAX_TREE_ENTRIES entries.
+function treeReaches(path, targetId) {
+  const visited = new Set();
+  const pending = [path];
+  let entries = 0;
+  while (pending.length) {
+    const dir = pending.pop();
+    let stat;
+    try {
+      stat = statSync(dir);
+    } catch (error) {
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") continue;
+      return null;
+    }
+    if (!stat.isDirectory()) continue;
+    const key = `${stat.dev}:${stat.ino}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    let names;
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return null;
+    }
+    for (const name of names) {
+      if (name === ".git") continue;
+      entries += 1;
+      if (entries > MAX_TREE_ENTRIES) return null;
+      const child = join(dir, name);
+      let childStat;
+      try {
+        childStat = lstatSync(child);
+      } catch {
+        return null;
+      }
+      if (`${childStat.dev}:${childStat.ino}` === targetId) return true;
+      if (childStat.isSymbolicLink()) {
+        const hit = resolvesThrough(child, targetId);
+        if (hit !== false) return hit;
+        pending.push(child);
+      } else if (childStat.isDirectory()) {
+        pending.push(child);
+      }
+    }
+  }
+  return false;
 }
 
 // Plugin sources Claude fetches into its own cache; nothing is loaded from a
@@ -475,9 +542,11 @@ function readCatalog(location) {
 }
 
 // What deleting `pluginPath` would break: a marketplace whose location or
-// catalog file resolves through it, or a catalog entry whose source does.
-// Entries that cannot be decided statically, unreadable catalogs of local
-// marketplaces and unresolvable paths are reported as unknown.
+// catalog file resolves through it, or a catalog entry whose local plugin
+// directory resolves through it or contains anything that does. Entries that
+// cannot be decided statically, unreadable catalogs of local marketplaces,
+// unresolvable paths and plugin directories that cannot be read completely
+// are reported as unknown.
 function sourceDependents(marketplaces, pluginPath) {
   const dependents = [];
   const unknown = [];
@@ -506,7 +575,11 @@ function sourceDependents(marketplaces, pluginPath) {
     for (const entry of catalog.entries) {
       const label = `${entry.name}@${name}`;
       if (entry.unknown) unknown.push(`${label}（${entry.unknown}）`);
-      else if (entry.path) check(entry.path, label);
+      else if (entry.path && check(entry.path, label) === false) {
+        const inside = treeReaches(entry.path, copyId);
+        if (inside === null) unknown.push(`${label}（插件目录内容无法完整检查）`);
+        else if (inside) dependents.push(label);
+      }
     }
   }
   return { dependents, unknown };
@@ -557,8 +630,8 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
 
   if (!claude) {
     const recorded = recordedMarketplaces();
-    if (!recorded) return keep("未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录", "把 claude 加入 PATH（或安装 Claude Code CLI），");
-    return decideSource(recorded, true);
+    if (!recorded.list) return keep(`未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录 ${recorded.path}`, "把 claude 加入 PATH（或安装 Claude Code CLI），");
+    return decideSource(recorded.list, true);
   }
 
   const readFix = "确认 `claude plugin list --json` 与 `claude plugin marketplace list --json` 能正常运行，";

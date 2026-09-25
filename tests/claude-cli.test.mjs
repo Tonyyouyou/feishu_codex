@@ -328,7 +328,7 @@ try {
   // errors, and the files it reads still readable (a link-mode command source
   // reports no error once its target is gone, so the files are what counts).
   // Once it is removed, running uninstall again deletes the copy.
-  const foreignCase = (label, setup, pattern, installFlags = []) => {
+  const foreignCase = (label, setup, pattern, { installFlags = [], skills = SKILLS, cache = true } = {}) => {
     reinstall();
     const { root, catalog, readable = [] } = setup();
     mkdirSync(join(root, ".claude-plugin"), { recursive: true });
@@ -342,7 +342,11 @@ try {
       assert.ok(foreign, `${foreignId} must stay installed`);
       assert.equal(foreign.enabled, true);
       assert.deepEqual(foreign.errors ?? [], [], JSON.stringify(foreign));
-      for (const path of [...readable, ...SKILLS.map((skill) => join(foreign.installPath, "skills", skill, "SKILL.md"))]) {
+      const details = claude("plugin", "details", foreignId);
+      assert.equal(details.status, 0, details.output);
+      assert.match(details.output, new RegExp(`Skills \\(${skills.length}\\)\\s+${skills.join(", ")}`), `${label}: ${details.output}`);
+      const cached = cache ? skills.map((skill) => join(foreign.installPath, "skills", skill, "SKILL.md")) : [];
+      for (const path of [...readable, ...cached]) {
         assert.match(readFileSync(path, "utf8"), /^---\nname: /, `${label}: ${path} must stay readable`);
       }
     };
@@ -429,8 +433,67 @@ try {
     "command-link",
     () => ({ root: join(sandbox, "command root"), catalog: catalogFor({ source: "command", command: `echo '${installedCopy}'`, mode: "link" }) }),
     /无法确认 feishu-local@command-link（command 来源，需运行命令才能知道目录）是否使用/,
-    ["-y"],
+    { installFlags: ["-y"] },
   ).finish();
+
+  // A plugin in another marketplace whose own tree links into the copy:
+  // deleting the copy would empty its skills even though its root is elsewhere.
+  const consumerPlugin = (dir, links) => {
+    mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "consumer", version: "1.0.0", description: "consumer", author: { name: "test" } }));
+    for (const [path, target] of links) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      symlinkSync(target, join(dir, path));
+    }
+  };
+  const consumerCatalog = { plugins: [{ name: "consumer", source: "./consumer", description: "consumer" }] };
+  const internalLink = foreignCase(
+    "internal-link",
+    () => {
+      consumerPlugin(join(sharedRoot, "consumer"), [["skills", "../feishu-local/skills"]]);
+      return { root: sharedRoot, catalog: consumerCatalog, readable: [skillIn(join(sharedRoot, "consumer"))] };
+    },
+    /consumer@internal-link 仍以 .+ 中的目录为插件源/,
+    { cache: false },
+  );
+  const internalOffline = managerNoCli(installedManager, "uninstall");
+  assert.equal(internalOffline.status, 0, internalOffline.output);
+  assert.match(internalOffline.output, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 consumer@internal-link/);
+  assert.doesNotMatch(internalOffline.output, /marketplace remove/);
+  internalLink.assertLoadable();
+  internalLink.finish();
+  rmSync(join(sharedRoot, "consumer"), { recursive: true, force: true });
+
+  // A single file linked into the copy.
+  const fileRoot = join(sandbox, "file link root");
+  foreignCase(
+    "file-link",
+    () => {
+      rmSync(fileRoot, { recursive: true, force: true });
+      consumerPlugin(join(fileRoot, "consumer"), [[join("skills", "lark-doc", "SKILL.md"), join(installedCopy, "skills", "lark-doc", "SKILL.md")]]);
+      return { root: fileRoot, catalog: consumerCatalog, readable: [join(fileRoot, "consumer", "skills", "lark-doc", "SKILL.md")] };
+    },
+    /consumer@file-link 仍以 /,
+    { skills: ["lark-doc"], cache: false },
+  ).finish();
+
+  // A local plugin with nothing reaching into the copy does not keep it.
+  reinstall();
+  const unrelatedRoot = join(sandbox, "unrelated root");
+  const unrelatedPlugin = join(unrelatedRoot, "consumer");
+  consumerPlugin(unrelatedPlugin, [["again", "."]]);
+  mkdirSync(join(unrelatedPlugin, "skills", "own-skill"), { recursive: true });
+  writeFileSync(join(unrelatedPlugin, "skills", "own-skill", "SKILL.md"), "---\nname: own-skill\ndescription: unrelated test skill\n---\nhello\n");
+  mkdirSync(join(unrelatedRoot, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(unrelatedRoot, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "unrelated-local", owner: { name: "test" }, ...consumerCatalog }));
+  assert.equal(claude("plugin", "marketplace", "add", unrelatedRoot, "--scope", "user").status, 0);
+  assert.equal(claude("plugin", "install", "consumer@unrelated-local", "--scope", "user").status, 0);
+  const unrelatedUninstall = manager(installedManager, "uninstall");
+  assert.equal(unrelatedUninstall.status, 0, unrelatedUninstall.output);
+  assert.equal(existsSync(installedCopy), false, "an unrelated local plugin does not keep the copy");
+  assert.match(claude("plugin", "details", "consumer@unrelated-local").output, /Skills \(1\)\s+own-skill/);
+  assert.equal(claude("plugin", "uninstall", "consumer@unrelated-local", "--scope", "user").status, 0);
+  assert.equal(claude("plugin", "marketplace", "remove", "unrelated-local").status, 0);
 
   // Another plugin served by the same marketplace keeps it, and stays enabled.
   reinstall();
@@ -452,6 +515,51 @@ try {
   assertStillServes(plugins.find((item) => item.id === "extra-demo@feishu-local"));
   assert.equal(existsSync(join(extra, "skills", "extra-hello", "SKILL.md")), true);
   assert.equal(plugins.some((item) => item.id === "other-demo@other-mkt"), true);
+
+  // With CLAUDE_CODE_PLUGIN_CACHE_DIR set, Claude keeps its plugin records
+  // under that directory; an uninstall without the CLI must read them there.
+  // A separate HOME and config directory keep this apart from the state above.
+  const customSandbox = join(sandbox, "custom root sandbox");
+  const customHome = join(customSandbox, "home dir");
+  mkdirSync(join(customHome, ".agents", "plugins"), { recursive: true });
+  const customPlugins = join(customSandbox, "custom plugins");
+  const customEnv = { ...isolatedEnv({ home: customHome, binDir, sandbox: customSandbox }), PATH: env.PATH, CLAUDE_CODE_PLUGIN_CACHE_DIR: customPlugins };
+  const customNoCli = { ...customEnv, PATH: noCli.PATH };
+  const customCopy = join(customHome, "plugins", "feishu-local");
+  const customRun = (runEnv, script, command) => {
+    const result = spawnSync(process.execPath, [script, command], { env: runEnv, encoding: "utf8" });
+    return { ...result, output: `${result.stdout ?? ""}\n${result.stderr ?? ""}` };
+  };
+  const customClaude = (...args) => {
+    const result = spawnSync(realClaude, args, { env: customEnv, encoding: "utf8" });
+    return { ...result, output: `${result.stdout ?? ""}\n${result.stderr ?? ""}` };
+  };
+  clones += 1;
+  const customClone = copyRepository(join(sandbox, `feishu codex clone ${clones}`));
+  const customInstall = customRun(customEnv, join(customClone, "plugins", "feishu-local", "scripts", "manager.mjs"), "install");
+  assert.equal(customInstall.status, 0, customInstall.output);
+  assert.match(customInstall.output, /\[OK\] Claude Code 插件 feishu-local@feishu-local 已注册（已启用）/);
+  // The records are in the custom root, not the default location.
+  assert.equal(existsSync(join(customPlugins, "known_marketplaces.json")), true);
+  assert.equal(existsSync(join(customPlugins, "installed_plugins.json")), true);
+  assert.equal(existsSync(join(customEnv.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json")), false);
+  const customManager = join(customCopy, "scripts", "manager.mjs");
+  const customKept = customRun(customNoCli, customManager, "uninstall");
+  assert.equal(customKept.status, 0, customKept.output);
+  assert.match(customKept.output, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
+  assert.match(customKept.output, /把 claude 加入 PATH/);
+  assert.doesNotMatch(customKept.output, /marketplace remove/);
+  assert.equal(existsSync(join(customCopy, ".claude-plugin", "plugin.json")), true);
+  const customEntry = JSON.parse(customClaude("plugin", "list", "--json").stdout).find((item) => item.id === ID);
+  assert.equal(customEntry?.enabled, true);
+  assert.deepEqual(customEntry.errors ?? [], [], JSON.stringify(customEntry));
+  assert.match(customClaude("plugin", "details", ID).output, new RegExp(`Skills \\(6\\)\\s+${SKILLS.join(", ")}`));
+  // With the CLI back, running uninstall again completes it.
+  const customDone = customRun(customEnv, customManager, "uninstall");
+  assert.equal(customDone.status, 0, customDone.output);
+  assert.equal(existsSync(customCopy), false);
+  assert.equal(JSON.parse(customClaude("plugin", "list", "--json").stdout).some((item) => item.id === ID), false);
+  assert.equal(JSON.parse(customClaude("plugin", "marketplace", "list", "--json").stdout).some((item) => item.name === "feishu-local"), false);
 
   assert.deepEqual(realConfigSnapshot(), realBefore, "the real user's configuration must be untouched");
   console.log("claude CLI integration test passed");

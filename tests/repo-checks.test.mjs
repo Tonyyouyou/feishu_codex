@@ -173,6 +173,10 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 缺少: 卸载按 Claude 规则解析插件源/);
   writeFileSync(readme, readmeText.replace("`command` 来源的插件要运行命令才知道目录，卸载不会运行它", "`command` 来源不影响删除"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: command 来源按无法确认处理/);
+  writeFileSync(readme, readmeText.replace("本地插件目录里的内容也要检查", "只检查插件目录的路径"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 卸载检查插件目录内容/);
+  writeFileSync(readme, readmeText.replace("设置了 `CLAUDE_CODE_PLUGIN_CACHE_DIR` 时是该变量指定的目录", "始终是该目录"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 自定义 Claude 插件目录/);
   writeFileSync(readme, `${readmeText}\n也可以运行 claude plugin marketplace remove feishu-local --scope user。\n`);
   assert.match(checkReadme(repo).join("\n"), /README 不应让用户手动移除 feishu-local marketplace/);
 
