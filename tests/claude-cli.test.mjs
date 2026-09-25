@@ -179,6 +179,70 @@ try {
     assert.equal(canonical(kept.installLocation ?? kept.path), canonical(installedCopy));
   };
 
+  // Without the CLI the installer prints manual steps; running them exactly as
+  // printed, once the CLI is back, must leave Claude loading the installed copy.
+  const noCli = { ...env, PATH: `${binDir}:/usr/bin:/bin` };
+  const managerNoCli = (script, command) => {
+    const result = spawnSync(process.execPath, [script, command], { env: noCli, encoding: "utf8" });
+    return { ...result, output: `${result.stdout ?? ""}\n${result.stderr ?? ""}` };
+  };
+  const followHint = (result) => {
+    assert.equal(result.status, 0, result.output);
+    const lines = result.output.split("\n");
+    const start = lines.indexOf("在终端依次运行：");
+    assert.notEqual(start, -1, result.output);
+    const steps = [];
+    for (const line of lines.slice(start + 1)) {
+      if (!line.startsWith("  claude plugin ")) break;
+      steps.push(line.trim());
+    }
+    for (const step of steps) {
+      const run = spawnSync("/bin/sh", ["-c", step], { env, encoding: "utf8" });
+      assert.equal(run.status, 0, `${step}\n${run.stdout}\n${run.stderr}`);
+    }
+    return steps.map((step) => (step.includes("marketplace add") ? "add" : step.split(" ")[2]));
+  };
+  const assertLoads = (probe, enabled) => {
+    const current = listJson("plugin", "list").find((item) => item.id === ID && item.scope === "user");
+    assert.ok(current, "the user install must exist");
+    assert.equal(current.enabled, enabled);
+    assert.deepEqual(current.errors ?? [], [], JSON.stringify(current));
+    assert.equal(current.version, claudeVersionAt(installedCopy));
+    assert.equal(claudeVersionAt(current.installPath), current.version);
+    assert.ok(readFileSync(join(current.installPath, "skills", "feishu-office", "references", "routing.md"), "utf8").includes(probe), `cache copy lacks ${probe}`);
+  };
+  clones += 1;
+  const manual = copyRepository(join(sandbox, `feishu codex clone ${clones}`));
+  const manualManager = join(manual, "plugins", "feishu-local", "scripts", "manager.mjs");
+  let probes = 0;
+  const changeContent = () => {
+    probes += 1;
+    appendFileSync(join(manual, ROUTING), `\nManual hint probe ${probes}.\n`);
+    return `Manual hint probe ${probes}.`;
+  };
+  // First install, after the clean uninstall above.
+  let probe = changeContent();
+  assert.deepEqual(followHint(managerNoCli(manualManager, "install")), ["add", "install", "update"]);
+  assertLoads(probe, true);
+  // New content for an existing, enabled install.
+  probe = changeContent();
+  assert.deepEqual(followHint(managerNoCli(manualManager, "install")), ["add", "install", "update"]);
+  assertLoads(probe, true);
+  // install enables a disabled entry, as the automatic path does.
+  assert.equal(claude("plugin", "disable", ID, "--scope", "user").status, 0);
+  probe = changeContent();
+  assert.deepEqual(followHint(managerNoCli(manualManager, "install")), ["add", "install", "update"]);
+  assertLoads(probe, true);
+  // update keeps a disabled entry disabled.
+  assert.equal(claude("plugin", "disable", ID, "--scope", "user").status, 0);
+  probe = changeContent();
+  assert.deepEqual(followHint(managerNoCli(manualManager, "update")), ["add", "update"]);
+  assertLoads(probe, false);
+  assert.equal(claude("plugin", "enable", ID, "--scope", "user").status, 0);
+  const afterManual = manager(installedManager, "uninstall");
+  assert.equal(afterManual.status, 0, afterManual.output);
+  assert.equal(existsSync(installedCopy), false);
+
   // A project-scope install of Feishu Local keeps the marketplace and the copy.
   reinstall();
   const project = join(sandbox, "demo project");
@@ -200,9 +264,19 @@ try {
   const projectEntry = JSON.parse(claudeIn(project, "plugin", "list", "--json").stdout).find((item) => item.id === ID && item.scope === "project");
   assert.equal(projectEntry.version, claudeVersionAt(installedCopy));
   assert.match(readFileSync(join(projectEntry.installPath, "skills", "feishu-office", "references", "routing.md"), "utf8"), /Project scope probe\./);
+  // Without the CLI everything stays, and the output only asks to rerun
+  // uninstall once the CLI is available, so the checks below decide.
+  const keptWithoutCli = managerNoCli(installedManager, "uninstall");
+  assert.equal(keptWithoutCli.status, 0, keptWithoutCli.output);
+  assert.match(keptWithoutCli.output, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
+  assert.match(keptWithoutCli.output, /重新运行 uninstall\.command/);
+  assert.doesNotMatch(keptWithoutCli.output, /marketplace remove/);
+  assert.equal(existsSync(join(installedCopy, ".claude-plugin", "plugin.json")), true);
+  assert.equal(listJson("plugin", "list").some((item) => item.id === ID && item.scope === "user"), true);
   const keptForProject = manager(installedManager, "uninstall");
   assert.equal(keptForProject.status, 0, keptForProject.output);
   assert.match(keptForProject.output, /仍被 feishu-local@feishu-local（project: /);
+  assert.doesNotMatch(keptForProject.output, /marketplace remove/);
   assert.equal(listJson("plugin", "list").some((item) => item.id === ID && item.scope === "user"), false);
   // `enabled` is reported for the project of the current directory.
   const inProject = claudeIn(project, "plugin", "list", "--json");
@@ -216,6 +290,37 @@ try {
   const finished = manager(installedManager, "uninstall");
   assert.equal(finished.status, 0, finished.output);
   assert.equal(listJson("plugin", "marketplace", "list").some((item) => item.name === "feishu-local"), false);
+  assert.equal(existsSync(installedCopy), false);
+
+  // A marketplace of another name whose catalog loads a plugin from the
+  // installed copy keeps the copy; only the installer's own registration goes.
+  reinstall();
+  const sharedRoot = join(home, "plugins");
+  mkdirSync(join(sharedRoot, ".claude-plugin"), { recursive: true });
+  writeFileSync(
+    join(sharedRoot, ".claude-plugin", "marketplace.json"),
+    JSON.stringify({ name: "shared-root", owner: { name: "test" }, plugins: [{ name: "feishu-local", source: "./feishu-local", description: "shared installed copy" }] }),
+  );
+  assert.equal(claude("plugin", "marketplace", "add", sharedRoot, "--scope", "user").status, 0);
+  assert.equal(claude("plugin", "install", "feishu-local@shared-root", "--scope", "user").status, 0);
+  const keptForForeign = manager(installedManager, "uninstall");
+  assert.equal(keptForForeign.status, 0, keptForForeign.output);
+  assert.match(keptForForeign.output, /feishu-local@shared-root 仍以 .+ 中的目录为插件源/);
+  assert.doesNotMatch(keptForForeign.output, /marketplace remove/);
+  plugins = listJson("plugin", "list");
+  assert.equal(plugins.some((item) => item.id === ID), false);
+  const foreign = plugins.find((item) => item.id === "feishu-local@shared-root");
+  assert.ok(foreign, JSON.stringify(plugins));
+  assert.equal(foreign.enabled, true);
+  assert.deepEqual(foreign.errors ?? [], [], JSON.stringify(foreign));
+  assert.equal(listJson("plugin", "marketplace", "list").some((item) => item.name === "feishu-local"), false);
+  assert.equal(existsSync(join(installedCopy, ".claude-plugin", "plugin.json")), true);
+  // Once that marketplace is gone, running uninstall again removes the copy.
+  assert.equal(claude("plugin", "uninstall", "feishu-local@shared-root", "--scope", "user").status, 0);
+  assert.equal(claude("plugin", "marketplace", "remove", "shared-root").status, 0);
+  rmSync(join(sharedRoot, ".claude-plugin"), { recursive: true, force: true });
+  const afterForeign = manager(installedManager, "uninstall");
+  assert.equal(afterForeign.status, 0, afterForeign.output);
   assert.equal(existsSync(installedCopy), false);
 
   // Another plugin served by the same marketplace keeps it, and stays enabled.

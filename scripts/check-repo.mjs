@@ -129,6 +129,8 @@ const README_REQUIRED = [
   ["一次安装两侧注册", /install\.command` 一次完成两侧安装/],
   ["共用授权", /两侧共用/],
   ["手动安装命令", /claude plugin install feishu-local@feishu-local --scope user/],
+  ["手动刷新缓存命令", /claude plugin update feishu-local@feishu-local --scope user/],
+  ["无 CLI 卸载时重新运行", /在 `claude` 可用后重新运行 `uninstall\.command`/],
   ["会话内手动命令", /\/plugin marketplace add /],
   ["重载方式", /\/reload-plugins/],
   ["Code 标签页需新开会话", /已经开着的 Code 标签页会话[^。\n]*\/reload-plugins`? 也不会切换/],
@@ -143,6 +145,7 @@ const README_FORBIDDEN = [
   ["声称支持 claude.ai 网页或手机", /支持[^。\n]{0,12}(?:claude\.ai|网页|手机)/],
   ["把 update.command 描述为仅刷新 Claude 插件", /update\.command[^。\n]{0,20}(?:只|仅)[^。\n]{0,12}Claude/],
   ["声称 Claude Code 直接从安装副本加载", /(?<!不)直接从 `~\/plugins\/feishu-local` 加载/],
+  ["让用户手动移除 feishu-local marketplace", /claude plugin marketplace remove feishu-local/],
 ];
 
 export function checkReadme(root) {

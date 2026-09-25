@@ -29,7 +29,7 @@ zsh setup.command
 - 适用范围：本机 macOS 上的 Claude Code，包括 CLI 和桌面应用的 Code 标签页。claude.ai 网页、手机和其他机器上的会话无法调用这台 Mac 的本地 CLI，不在支持范围内。
 - 前置条件：Node.js 18+ 与 npm。`install.command` 会执行 `npm i -g @larksuite/cli@1.0.69`；Claude Code 自身需要单独安装。
 - 安装：`install.command` 通过 `claude` CLI 添加一个以 `~/plugins/feishu-local` 为源的本地 marketplace（名为 `feishu-local`），并以 user 范围安装 `feishu-local@feishu-local`。Skills 以 `feishu-local:feishu-office`、`feishu-local:lark-doc` 等名称出现。安装后删除或移动 clone 目录不影响使用。Claude Code 会把插件复制到自己的缓存（`~/.claude/plugins/cache/feishu-local/`），每个版本一个目录。桌面应用 Code 标签页的会话从这份缓存加载 Skills（CLI 会话直接读取安装副本），而缓存只在版本号变化时刷新；因此安装器把安装副本中 Claude 清单的版本写成 `0.1.0+claude.<内容哈希>`（仓库内的清单保持不变），内容一变版本就变。
-- 找不到 `claude` CLI 时（例如只安装了桌面应用），安装器会跳过这一步并打印手动命令。可在终端运行：
+- 找不到 `claude` CLI 时（例如只安装了桌面应用），安装器会跳过这一步，并按 Claude 当前的安装记录打印手动命令，照着依次运行即可。`install.command` 打印的是下面三条：`install` 在没有安装记录时创建记录，已停用时重新启用；`update` 把新的内容哈希版本刷新进 Claude 的缓存。只运行前两条的话，已有安装的缓存不会更新。
 
   ```bash
   claude plugin marketplace add ~/plugins/feishu-local --scope user
@@ -39,10 +39,14 @@ zsh setup.command
   claude plugin install feishu-local@feishu-local --scope user
   ```
 
-  也可以在 Claude Code 会话中运行 `/plugin marketplace add <你的 HOME>/plugins/feishu-local` 与 `/plugin install feishu-local@feishu-local`。
+  ```bash
+  claude plugin update feishu-local@feishu-local --scope user
+  ```
+
+  `update.command` 在 Claude 已记录 user 范围的安装时只打印 `marketplace add` 与 `update`，已停用的插件保持停用；没有安装记录时才打印 `install`。也可以在 Claude Code 终端会话中运行 `/plugin marketplace add <你的 HOME>/plugins/feishu-local` 与 `/plugin install feishu-local@feishu-local`；已安装时，在 `/plugin` 的 Installed 标签页选中 feishu-local，选择 Update now。
 - 授权：在仓库目录运行 `zsh setup.command`；也可以在 Claude 中让 `feishu-local:lark-shared` 按分步登录流程完成授权。
 - 重载：修改仓库内容后，重新运行 `install.command`（或 `update.command`）：安装器刷新安装副本和内容哈希版本，并执行 `claude plugin update` 刷新缓存。之后在 Code 标签页中开启新会话；已经开着的 Code 标签页会话会一直使用启动时的缓存目录，运行 `/reload-plugins` 也不会切换（Claude Code 2.1.280 实测）。CLI 会话可以运行 `/reload-plugins` 或开启新会话。不要直接改 `~/plugins/feishu-local`，那样版本不变，Code 标签页读取的缓存不会刷新。另行以 project 范围安装的 `feishu-local@feishu-local` 不会随之更新，安装器会提示在对应项目目录中运行 `claude plugin update feishu-local@feishu-local --scope project`。Claude 记录或缓存的版本落后于安装副本时，`doctor.command` 会给出提示。
-- 卸载：`uninstall.command` 会同时移除 Codex 注册和本安装器注册的 Claude 插件与 marketplace，不影响其他 Claude 插件。如果 `feishu-local` marketplace 仍被其他项目范围的安装或其他插件使用，或者 Claude 状态无法确认，卸载会保留该 marketplace 和 `~/plugins/feishu-local`，并说明原因；处理完剩余注册后再次运行即可删除。
+- 卸载：`uninstall.command` 会同时移除 Codex 注册和本安装器注册的 Claude 插件与 marketplace，不影响其他 Claude 插件。如果 `feishu-local` marketplace 仍被其他项目范围的安装或其他插件使用，或者 Claude 状态无法确认，卸载会保留该 marketplace 和 `~/plugins/feishu-local`，并说明原因；处理完剩余注册后再次运行即可删除。删除 `~/plugins/feishu-local` 之前，卸载还会读取 Claude 记录的每个本地 marketplace 的清单：只要有插件源位于这个目录内（包括经 `metadata.pluginRoot` 或符号链接指向），或者清单无法读取，就保留该目录。找不到 `claude` CLI 时，卸载根据 Claude 的 `known_marketplaces.json` 做同样的判断；只要 Claude 仍记录着指向该目录的 marketplace，就保留全部注册和目录，并提示在 `claude` 可用后重新运行 `uninstall.command`，由安装器再次检查，而不是让你手动移除 marketplace。
 - Python 依赖：`lark-doc` 的字数统计脚本需要 `python3`；`lark-sheets` 的 DataFrame helper（`scripts/sheets_df.py`）另需 pandas，属于可选依赖，未安装时使用纯 JSON 方式读写表格。
 - 重名 Skill：如果曾通过 `npx skills` 等方式把官方 lark Skills 全局安装到 `~/.claude/skills`，Claude 会同时看到 `lark-doc` 与 `feishu-local:lark-doc` 等同名 Skill，全局那份不带本插件的本地策略。建议移除全局副本，或明确使用 `feishu-local:` 前缀的 Skill。
 - 已验证版本：Claude Code 2.1.281（CLI，由 `test.command` 在隔离配置中自动测试），以及桌面应用内置的 Claude Code 2.1.280（Code 标签页使用的引擎）。Code 标签页的验证在真实会话中进行：六个 Skills 可见，从 Claude 缓存副本加载，重新安装后新开的会话读到新内容；本地策略场景另用该内置引擎以命令行方式运行验证，不等同于 Code 标签页会话。

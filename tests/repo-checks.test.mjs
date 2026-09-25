@@ -165,6 +165,12 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 缺少: Claude 缓存与内容哈希版本/);
   writeFileSync(readme, readmeText.replace("运行 `/reload-plugins` 也不会切换", "运行 `/reload-plugins` 即可切换"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: Code 标签页需新开会话/);
+  writeFileSync(readme, readmeText.replaceAll("claude plugin update feishu-local@feishu-local --scope user", ""));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 手动刷新缓存命令/);
+  writeFileSync(readme, readmeText.replace("在 `claude` 可用后重新运行 `uninstall.command`", "手动移除 marketplace"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 无 CLI 卸载时重新运行/);
+  writeFileSync(readme, `${readmeText}\n也可以运行 claude plugin marketplace remove feishu-local --scope user。\n`);
+  assert.match(checkReadme(repo).join("\n"), /README 不应让用户手动移除 feishu-local marketplace/);
 
   console.log("repository check tests passed");
 } finally {
