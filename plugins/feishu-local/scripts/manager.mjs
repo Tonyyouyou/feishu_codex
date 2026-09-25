@@ -590,7 +590,7 @@ async function update() {
     },
   });
   console.log(`更新完成，当前锁定 ${current.larkCli.package}@${current.larkCli.version}。${hosts}`);
-  console.log("请重启 ChatGPT 并开启新任务；Claude Code 中开启新会话或运行 /reload-plugins。");
+  console.log("请重启 ChatGPT 并开启新任务；Claude Code 中开启新会话（Code 标签页里已开着的会话不会切换到新版本）。");
 }
 
 function uninstall() {

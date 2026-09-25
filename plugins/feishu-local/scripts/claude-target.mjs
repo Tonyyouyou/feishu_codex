@@ -308,7 +308,7 @@ export function registerWithClaude({ claude, pluginPath, mode = "install", log =
     const where = stale.projectPath ? `在 ${stale.projectPath} 中` : "在对应项目目录中";
     log(`[WARN] ${describeInstall(stale)}仍使用版本 ${stale.version ?? "未知"}。${where}运行: claude plugin update ${CLAUDE_PLUGIN_ID} --scope ${stale.scope}`);
   }
-  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${entry.enabled ? "已启用" : "已禁用"}），版本 ${entry.version}；新会话或 /reload-plugins 后生效。`);
+  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${entry.enabled ? "已启用" : "已禁用"}），版本 ${entry.version}；新开的会话生效（已开着的 Code 标签页会话需新开，/reload-plugins 不会切换）。`);
   return true;
 }
 

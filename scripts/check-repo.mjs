@@ -131,6 +131,7 @@ const README_REQUIRED = [
   ["手动安装命令", /claude plugin install feishu-local@feishu-local --scope user/],
   ["会话内手动命令", /\/plugin marketplace add /],
   ["重载方式", /\/reload-plugins/],
+  ["Code 标签页需新开会话", /已经开着的 Code 标签页会话[^。\n]*\/reload-plugins`? 也不会切换/],
   ["Claude 缓存与内容哈希版本", /\+claude\.<内容哈希>/],
   ["卸载方式", /uninstall\.command` 会同时移除/],
   ["可选 pandas 依赖", /pandas/],

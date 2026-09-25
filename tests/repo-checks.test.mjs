@@ -163,6 +163,8 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 不应声称 Claude Code 直接从安装副本加载/);
   writeFileSync(readme, readmeText.replaceAll("+claude.<内容哈希>", "+claude"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: Claude 缓存与内容哈希版本/);
+  writeFileSync(readme, readmeText.replace("运行 `/reload-plugins` 也不会切换", "运行 `/reload-plugins` 即可切换"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: Code 标签页需新开会话/);
 
   console.log("repository check tests passed");
 } finally {
