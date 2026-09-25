@@ -5,7 +5,7 @@
 `+cells-replace` 的副作用是不可逆的（除非另写代码回滚）。执行前必须：
 
 1. **明确替换范围**：必须显式说明"只替换 X 列 / X 区域，还是全表替换"。**禁止**默认全表替换——容易误改无关列。范围应由用户指令决定，模糊时主动询问。
-2. **dry-run 命中数量**：先用 `+cells-search` 在同一范围、同一关键词、同一匹配选项（大小写 / 精确 / 正则）下统计命中数量。把数量和**期望命中数**（用户明示的或基于业务理解推断的）对照——一致才进入 `+cells-replace`，不一致先排查（关键词太宽？范围太大？）。
+2. **dry-run 命中数量**：先用 `+cells-search` 在同一范围、同一关键词、同一匹配选项（大小写 / 精确 / 正则）下统计命中数量。把数量和**期望命中数**（用户明示的或基于业务理解推断的）对照，不一致先排查（关键词太宽？范围太大？）。feishu-local：推断的期望数量只是参考，不构成用户同意；批量替换，或原始请求没有明确范围与数量时，先向用户展示实际范围、匹配选项和命中数量，等待明确答复后才进入 `+cells-replace`。
 3. **替换后回读校验**：执行后再次 `+cells-search` 旧关键词，预期为 0；并对替换后的若干代表性单元格回读确认值符合预期。
 
 ## 使用场景
@@ -99,7 +99,7 @@ lark-cli sheets +cells-replace --url "https://example.feishu.cn/sheets/shtXXX" \
 
 # 正则捕获组：把 "2026-03" 重排成 "03/2026"（$1/$2 引用 --find 的捕获组）
 lark-cli sheets +cells-replace --url "https://example.feishu.cn/sheets/shtXXX" \
-  --sheet-name "Sheet1" --regex --find "(\\d{4})-(\\d{2})" --replacement "$2/$1" --dry-run
+  --sheet-name "Sheet1" --regex --find "(\\d{4})-(\\d{2})" --replacement '$2/$1' --dry-run
 ```
 
 > `+cells-replace` 虽然 Risk = write，但范围大或正则错可能改一堆。**强烈推荐工作流**：先 `+cells-search` 看匹配数，再 `+cells-replace --dry-run` 预览，最后真正执行。

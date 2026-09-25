@@ -10,7 +10,8 @@ Route each request to the narrowest official lark-cli skill.
 | Search by file name or keyword | `lark-drive` | Search first, disambiguate results, then switch by resource type. |
 | Copy, comments, permissions, import/export | `lark-drive` | Do not rebuild a document by fetch plus create when a copy operation exists. |
 | Embedded `<sheet>` or sheet citation | `lark-sheets` | Extract spreadsheet token and sheet ID, then read the underlying data. |
-| Embedded Base/Bitable | Unsupported in v1 | Report the token and explain that Base is outside this plugin's first version. |
+| Embedded Base/Bitable | Unsupported | Do not drill in. Report the token as an unsupported embedded resource (see Supported Scope in [local-policy.md](local-policy.md)). |
+| Existing whiteboard edits, IM, OKR, slides, contacts, notes, `lark-markdown` | Unsupported | Stop and explain; do not read missing skills or improvise OpenAPI calls. |
 
 ## Document Strategy
 

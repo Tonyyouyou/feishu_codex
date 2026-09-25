@@ -4,6 +4,10 @@
 
 ## 安全流程
 
+<!-- feishu-local:overlay:doc-history-revert-confirm:start -->
+> **feishu-local**：回滚前必须向用户展示文档、目标版本（`history_version_id` 与编辑时间）以及恢复方式，并等待新的明确答复。即使只有一个候选，或用户最初就要求回滚，也不能直接执行。
+<!-- feishu-local:overlay:doc-history-revert-confirm:end -->
+
 1. 先用分页接口 `+history-list` 找到目标版本的 `history_version_id`。
 2. 如果用户指定的是 `revision_id`，不要假设它唯一，也不要把 `revision_id` 直接传给 `+history-revert`。先拉一页并在 `entries[]` 中筛选 `revision_id` 相同的候选；如果未匹配到且 `has_more=true`，继续用 `page_token` 翻页；如果已匹配到候选，最多额外再拉一页补齐可能跨页的相邻候选。最终优先根据用户目标时间与 `edit_time` 的接近程度选择最合适的一条，取同一条的 `history_version_id`；如果没有目标时间，或多个候选无法可靠区分，再向用户展示候选版本（`history_version_id`、`revision_id`、`edit_time`、`name/description`）并确认后回滚。
 3. 如果用户指定的是某一时刻但没有指定 `revision_id`，按 `entries[].edit_time` 匹配；优先选择不晚于目标时刻的最近一条历史记录，无法明确匹配时先向用户确认候选版本。

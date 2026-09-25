@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -21,6 +22,10 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { fileURLToPath } from "node:url";
+import { applyOverlay, checkOverlay, checkPolicy } from "./overlay.mjs";
+import { checkClaudeManifest, checkMarketplace, checkSkills, checkWrapperText } from "./checks.mjs";
+import { runUpdate } from "./sync.mjs";
+import { registerWithClaude, reportClaudeStatus, resolveClaude, stampClaudeVersion, unregisterFromClaude } from "./claude-target.mjs";
 
 const PLUGIN_NAME = "feishu-local";
 const PERSONAL_MARKETPLACE_PATH = join(homedir(), ".agents", "plugins", "marketplace.json");
@@ -163,7 +168,14 @@ function checkSourceFiles() {
     join(SOURCE_PLUGIN_PATH, "skills", "feishu-office", "SKILL.md"),
     join(SOURCE_PLUGIN_PATH, "skills", "feishu-office", "references", "routing.md"),
     join(SOURCE_PLUGIN_PATH, "skills", "feishu-office", "references", "safety.md"),
+    join(SOURCE_PLUGIN_PATH, ".claude-plugin", "plugin.json"),
+    join(SOURCE_PLUGIN_PATH, ".claude-plugin", "marketplace.json"),
+    join(SOURCE_PLUGIN_PATH, "skills", "feishu-office", "references", "local-policy.md"),
     join(SOURCE_PLUGIN_PATH, "scripts", "manager.mjs"),
+    join(SOURCE_PLUGIN_PATH, "scripts", "overlay.mjs"),
+    join(SOURCE_PLUGIN_PATH, "scripts", "checks.mjs"),
+    join(SOURCE_PLUGIN_PATH, "scripts", "sync.mjs"),
+    join(SOURCE_PLUGIN_PATH, "scripts", "claude-target.mjs"),
     join(SOURCE_PLUGIN_PATH, "scripts", "install.command"),
     join(SOURCE_PLUGIN_PATH, "scripts", "setup.command"),
     join(SOURCE_PLUGIN_PATH, "scripts", "doctor.command"),
@@ -184,8 +196,7 @@ function validateSource() {
   checkSourceFiles();
   const manifest = readJson(MANIFEST_PATH);
   const lock = readJson(LOCK_PATH);
-  const skillPath = join(SOURCE_PLUGIN_PATH, "skills", "feishu-office", "SKILL.md");
-  const skill = readFileSync(skillPath, "utf8");
+  const skillRoot = join(SOURCE_PLUGIN_PATH, "skills");
 
   if (manifest.name !== PLUGIN_NAME) fail("plugin.json 的 name 不匹配");
   if (!SEMVER_RE.test(manifest.version ?? "")) fail("plugin.json 的 version 不是有效 semver");
@@ -196,10 +207,20 @@ function validateSource() {
   if (!SEMVER_RE.test(lock.larkCli?.version ?? "")) fail("upstream.lock.json 的 CLI 版本无效");
   if (lock.larkCli?.skillsVersion !== lock.larkCli?.version) fail("CLI 与内置官方 Skills 的锁定版本不一致");
   if (!/^[0-9a-f]{40}$/.test(lock.larkCli?.commit ?? "")) fail("upstream.lock.json 的上游 commit 无效");
-  if (!/^---\n[\s\S]*?\n---\n/.test(skill) || !/\nname:\s*feishu-office\n/.test(`\n${skill}`) || !/\ndescription:\s*\S/.test(`\n${skill}`)) {
-    fail("feishu-office/SKILL.md frontmatter 无效");
+
+  const marketplace = checkMarketplace(SOURCE_PLUGIN_PATH);
+  const errors = [
+    ...checkClaudeManifest(SOURCE_PLUGIN_PATH, manifest, { allowStamp: runsFromInstalledCopy() }),
+    ...marketplace.errors,
+    ...checkSkills(skillRoot, ["feishu-office", ...lock.larkCli.skills]),
+    ...checkOverlay(skillRoot),
+    ...checkPolicy(skillRoot),
+    ...checkWrapperText(skillRoot),
+  ];
+  if (marketplace.pluginDir && resolve(marketplace.pluginDir) !== resolve(SOURCE_PLUGIN_PATH)) {
+    errors.push("插件目录内的 .claude-plugin/marketplace.json 应以 ./ 指向插件自身");
   }
-  if (skill.includes("[TODO:")) fail("Skill 中仍有 TODO 占位符");
+  if (errors.length) fail(`插件结构验证失败:\n- ${errors.join("\n- ")}`);
   return { manifest, lock };
 }
 
@@ -212,16 +233,46 @@ function personalMarketplaceEntry() {
   };
 }
 
+// Compared by real path: Node reports this script under /private/var while
+// HOME may say /var. A symlinked installed copy never counts.
+function runsFromInstalledCopy() {
+  try {
+    return !lstatSync(TARGET_PLUGIN_PATH).isSymbolicLink() && realpathSync(TARGET_PLUGIN_PATH) === realpathSync(SOURCE_PLUGIN_PATH);
+  } catch {
+    return false;
+  }
+}
+
+// Codex and Claude's marketplace both read the installed copy, so build the new
+// copy (with its Claude version stamp) next to it and swap directories instead
+// of deleting the live copy before copying.
+function replaceInstalledCopy() {
+  const incoming = `${TARGET_PLUGIN_PATH}.incoming-${process.pid}`;
+  const outgoing = `${TARGET_PLUGIN_PATH}.outgoing-${process.pid}`;
+  mkdirSync(dirname(TARGET_PLUGIN_PATH), { recursive: true });
+  rmSync(incoming, { recursive: true, force: true });
+  rmSync(outgoing, { recursive: true, force: true });
+  cpSync(SOURCE_PLUGIN_PATH, incoming, { recursive: true, force: true });
+  stampClaudeVersion(incoming);
+  const hadPrevious = existsSync(TARGET_PLUGIN_PATH);
+  if (hadPrevious) renameSync(TARGET_PLUGIN_PATH, outgoing);
+  try {
+    renameSync(incoming, TARGET_PLUGIN_PATH);
+  } catch (error) {
+    if (hadPrevious) renameSync(outgoing, TARGET_PLUGIN_PATH);
+    rmSync(incoming, { recursive: true, force: true });
+    throw error;
+  }
+  rmSync(outgoing, { recursive: true, force: true });
+}
+
 function installIntoPersonalMarketplace() {
   if (existsSync(TARGET_PLUGIN_PATH) && lstatSync(TARGET_PLUGIN_PATH).isSymbolicLink()) {
     fail(`拒绝覆盖符号链接 ${TARGET_PLUGIN_PATH}`);
   }
 
-  if (resolve(SOURCE_PLUGIN_PATH) !== resolve(TARGET_PLUGIN_PATH)) {
-    rmSync(TARGET_PLUGIN_PATH, { recursive: true, force: true });
-    mkdirSync(dirname(TARGET_PLUGIN_PATH), { recursive: true });
-    cpSync(SOURCE_PLUGIN_PATH, TARGET_PLUGIN_PATH, { recursive: true, force: true });
-  }
+  if (runsFromInstalledCopy()) stampClaudeVersion(TARGET_PLUGIN_PATH);
+  else replaceInstalledCopy();
 
   for (const name of ["manager.mjs", "install.command", "setup.command", "doctor.command", "update.command", "uninstall.command", "validate.command"]) {
     const scriptPath = join(TARGET_PLUGIN_PATH, "scripts", name);
@@ -295,16 +346,6 @@ function installLarkCli(lock) {
   }
 }
 
-function normalizeBundledSkill(skillPath) {
-  const contents = readFileSync(skillPath, "utf8");
-  const lines = contents.split("\n");
-  if (lines[0] !== "---") throw new Error(`Skill frontmatter 缺少起始标记: ${skillPath}`);
-  const frontmatterEnd = lines.indexOf("---", 1);
-  if (frontmatterEnd < 0) throw new Error(`Skill frontmatter 缺少结束标记: ${skillPath}`);
-  const normalized = lines.filter((line, index) => index > frontmatterEnd || !/^version:\s*/.test(line));
-  writeFileSync(skillPath, normalized.join("\n"), { mode: 0o644 });
-}
-
 async function resolveTagCommit(version) {
   const refUrl = `https://api.github.com/repos/larksuite/cli/git/ref/tags/v${version}`;
   const refResponse = await fetch(refUrl, {
@@ -327,10 +368,12 @@ async function resolveTagCommit(version) {
   return target.sha;
 }
 
-async function refreshBundledSkills(version, skillNames) {
+// Downloads and extracts the official tag. The caller stages and commits the
+// skills; this function never writes into the plugin directory.
+async function downloadUpstream(version) {
   const commit = await resolveTagCommit(version);
   const archiveUrl = `https://github.com/larksuite/cli/archive/refs/tags/v${version}.tar.gz`;
-  console.log(`正在从官方 tag v${version} 更新内置 Skills...`);
+  console.log(`正在从官方 tag v${version} 下载内置 Skills...`);
   const response = await fetch(archiveUrl, { redirect: "follow" });
   if (!response.ok) throw new Error(`下载官方 Skills 失败: HTTP ${response.status}`);
   const finalHost = new URL(response.url).hostname;
@@ -339,6 +382,7 @@ async function refreshBundledSkills(version, skillNames) {
   }
 
   const tempRoot = mkdtempSync(join(tmpdir(), "feishu-local-update-"));
+  const cleanup = () => rmSync(tempRoot, { recursive: true, force: true });
   try {
     const archivePath = join(tempRoot, "larksuite-cli.tar.gz");
     writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()), { mode: 0o600 });
@@ -349,29 +393,11 @@ async function refreshBundledSkills(version, skillNames) {
     const sourceDirName = readdirSync(tempRoot, { withFileTypes: true })
       .find((entry) => entry.isDirectory() && entry.name.startsWith("cli-"))?.name;
     if (!sourceDirName) throw new Error("官方 Skills 压缩包结构无效");
-    const sourceRoot = join(tempRoot, sourceDirName);
-    const upstreamPackage = readJson(join(sourceRoot, "package.json"));
-    if (upstreamPackage.version !== version) {
-      throw new Error(`官方 tag 版本不匹配：期望 ${version}，实际 ${upstreamPackage.version}`);
-    }
-
-    for (const skillName of skillNames) {
-      const sourceSkill = join(sourceRoot, "skills", skillName);
-      if (!existsSync(join(sourceSkill, "SKILL.md"))) throw new Error(`官方 tag 缺少 Skill: ${skillName}`);
-      const targetSkill = join(SOURCE_PLUGIN_PATH, "skills", skillName);
-      rmSync(targetSkill, { recursive: true, force: true });
-      cpSync(sourceSkill, targetSkill, { recursive: true, force: true });
-      normalizeBundledSkill(join(targetSkill, "SKILL.md"));
-    }
-    cpSync(
-      join(sourceRoot, "LICENSE"),
-      join(SOURCE_PLUGIN_PATH, "THIRD_PARTY_NOTICES", "larksuite-cli-LICENSE.txt"),
-      { force: true },
-    );
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
+    return { root: join(tempRoot, sourceDirName), commit, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
   }
-  return commit;
 }
 
 function larkVersion(lark) {
@@ -409,6 +435,7 @@ function doctor({ allowUnauthenticated = false } = {}) {
     }
   }
   console.log(`${marketplaceInstalled ? "[OK]" : "[WARN]"} 个人 marketplace 注册`);
+  reportClaudeStatus({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH });
 
   const lark = resolveLarkCommand();
   if (!lark) {
@@ -495,7 +522,7 @@ async function setup() {
   }
 
   doctor();
-  console.log("授权完成。请在新的 ChatGPT/Codex 任务中使用 Feishu Local。");
+  console.log("授权完成。请在新的 ChatGPT/Codex 任务或新的 Claude Code 会话中使用 Feishu Local。");
 }
 
 function cachebuster() {
@@ -507,48 +534,63 @@ function cachebuster() {
   writeJsonAtomic(MANIFEST_PATH, manifest, 0o644);
 }
 
+function registerClaude(mode) {
+  return registerWithClaude({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH, mode });
+}
+
+function hostSummary(codexOk, claudeOk) {
+  return `Codex: ${codexOk ? "已注册" : "需按上方提示完成"}；Claude Code: ${claudeOk ? "已注册" : "需按上方提示完成"}。`;
+}
+
 async function install() {
   if (process.platform !== "darwin") fail("此安装包只支持 macOS。");
   const { lock } = validateSource();
   installLarkCli(lock);
   const marketplaceName = installIntoPersonalMarketplace();
-  tryCodexInstall(marketplaceName);
+  const codexOk = tryCodexInstall(marketplaceName);
+  const claudeOk = registerClaude("install");
   doctor({ allowUnauthenticated: true });
-  console.log("\n安装完成。下一步运行 setup.command，然后重启 ChatGPT 并开启一个新任务。");
+  console.log(`\n安装完成。${hostSummary(codexOk, claudeOk)}`);
+  console.log("下一步运行 setup.command 完成飞书授权（Codex 与 Claude Code 共用），然后重启 ChatGPT，或在 Claude Code 中开启新会话。");
 }
 
-async function update() {
-  const { lock } = validateSource();
+async function latestPublishedVersion(lock) {
   const npm = resolveCommand("npm");
   if (!npm) fail("未找到 npm，无法检查更新。");
   const latestResult = run(npm, ["view", lock.larkCli.package, "version", "--json"], {
     capture: true,
     allowFailure: true,
   });
-  let targetVersion = lock.larkCli.version;
-  if ((latestResult.status ?? 1) === 0) {
-    const latestValue = parseJsonLoose(latestResult.stdout ?? "");
-    const latest = typeof latestValue === "string" ? latestValue : null;
-    if (latest && SEMVER_RE.test(latest) && latest !== targetVersion) {
-      const answer = await prompt(`发现 ${lock.larkCli.package} ${latest}，当前锁定 ${targetVersion}。更新？[y/N] `, "n");
-      if (/^y(es)?$/i.test(answer)) {
-        const commit = await refreshBundledSkills(latest, lock.larkCli.skills);
-        targetVersion = latest;
-        lock.larkCli.version = latest;
-        lock.larkCli.skillsVersion = latest;
-        lock.larkCli.release = `https://github.com/larksuite/cli/releases/tag/v${latest}`;
-        lock.larkCli.commit = commit;
-        lock.larkCli.resolvedAt = new Date().toISOString().slice(0, 10);
-        writeJsonAtomic(LOCK_PATH, lock, 0o644);
-      }
-    }
-  }
+  if ((latestResult.status ?? 1) !== 0) return null;
+  const latestValue = parseJsonLoose(latestResult.stdout ?? "");
+  const latest = typeof latestValue === "string" ? latestValue : null;
+  return latest && SEMVER_RE.test(latest) ? latest : null;
+}
 
-  installLarkCli(lock);
-  cachebuster();
-  const marketplaceName = installIntoPersonalMarketplace();
-  tryCodexInstall(marketplaceName);
-  console.log(`更新完成，当前锁定 ${lock.larkCli.package}@${targetVersion}。请重启 ChatGPT 并开启一个新任务。`);
+async function update() {
+  const { lock } = validateSource();
+  const latestVersion = await latestPublishedVersion(lock);
+  let hosts = "";
+  const current = await runUpdate({
+    pluginPath: SOURCE_PLUGIN_PATH,
+    lock,
+    latestVersion,
+    confirmUpgrade: async (latest) => {
+      const answer = await prompt(`发现 ${lock.larkCli.package} ${latest}，当前锁定 ${lock.larkCli.version}。更新？[y/N] `, "n");
+      return /^y(es)?$/i.test(answer);
+    },
+    fetchUpstream: downloadUpstream,
+    installCli: installLarkCli,
+    refreshInstall: async () => {
+      cachebuster();
+      const marketplaceName = installIntoPersonalMarketplace();
+      const codexOk = tryCodexInstall(marketplaceName);
+      const claudeOk = registerClaude("update");
+      hosts = hostSummary(codexOk, claudeOk);
+    },
+  });
+  console.log(`更新完成，当前锁定 ${current.larkCli.package}@${current.larkCli.version}。${hosts}`);
+  console.log("请重启 ChatGPT 并开启新任务；Claude Code 中开启新会话（Code 标签页里已开着的会话不会切换到新版本）。");
 }
 
 function uninstall() {
@@ -566,10 +608,18 @@ function uninstall() {
   if (codex) {
     run(codex, ["plugin", "remove", `${PLUGIN_NAME}@${marketplaceName}`], { allowFailure: true });
   }
-  rmSync(TARGET_PLUGIN_PATH, { recursive: true, force: true });
+  // Claude's marketplace record points at the installed copy, and installs in
+  // other scopes still install and update from it, so the copy is deleted only
+  // when Claude is known to have no remaining use for it.
+  const claudeCleanup = unregisterFromClaude({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH });
+  if (claudeCleanup.keepSource) {
+    console.log(`[WARN] 已保留安装副本 ${TARGET_PLUGIN_PATH}。处理完上述 Claude Code 注册后重新运行 uninstall.command 即可删除。`);
+  } else {
+    rmSync(TARGET_PLUGIN_PATH, { recursive: true, force: true });
+  }
   console.log("Feishu Local 插件已从个人 marketplace 移除。");
   console.log("为避免影响其他飞书 Skills，lark-cli 和飞书授权未删除。需要退出本机授权时运行: lark-cli auth logout --json");
-  console.log("如需撤销服务端授权，请在飞书授权管理页操作。重启 ChatGPT 后生效。");
+  console.log("如需撤销服务端授权，请在飞书授权管理页操作。重启 ChatGPT 或开启新的 Claude Code 会话后生效。");
 }
 
 requireSupportedNode();
@@ -583,6 +633,9 @@ try {
   else if (command === "validate") {
     validateSource();
     console.log("插件结构验证通过。");
+  } else if (command === "overlay") {
+    const changed = applyOverlay(join(SOURCE_PLUGIN_PATH, "skills"));
+    console.log(changed.length ? `已重新应用本地兼容补丁: ${changed.join(", ")}` : "本地兼容补丁已是最新。");
   } else {
     fail(`未知命令 ${command}`);
   }

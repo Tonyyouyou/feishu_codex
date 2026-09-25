@@ -170,6 +170,10 @@ lark-cli sheets +read \
 
 ### Bitable / Base 内部评论
 
+<!-- feishu-local:overlay:drive-comment-base-no-drilldown:start -->
+> **feishu-local**：不读取 Base 的表、字段或记录，下文的 `lark-base` 下钻不适用。只使用评论接口已返回的定位信息或用户提供的 ID；信息不足时说明无法定位，并报告为未支持的资源。
+<!-- feishu-local:overlay:drive-comment-base-no-drilldown:end -->
+
 - `parent_token` 常见格式是 `<base_token>_<table_id>`，其中 `table_id` 通常以 `tbl` 开头。解析时优先按最后一个 `_tbl` 边界拆分，避免 base token 内出现 `_` 时误拆。
 - 评论接口可能只返回 `parent_type=BITABLE_BLOCK` 和 `parent_token`，没有 `relation`；即使有 relation，也通常只足够定位到文档里的 `<bitable>` block。
 - 下钻读取时切到 `lark-base`，最少确认表、字段、记录：

@@ -34,6 +34,10 @@
 
 ## 命令
 
+<!-- feishu-local:overlay:drive-pull-delete-confirm:start -->
+> **feishu-local**：`--delete-local` 会删除本地文件。执行前先向用户列出将被删除的本地文件并等待明确答复；参数校验与预览不构成同意，确认后才加 `--yes`。
+<!-- feishu-local:overlay:drive-pull-delete-confirm:end -->
+
 ```bash
 # 基础用法 —— 把云端 fldcXXX 镜像到 ./repo
 lark-cli drive +pull --local-dir ./repo --folder-token fldcnxxxxxxxxx

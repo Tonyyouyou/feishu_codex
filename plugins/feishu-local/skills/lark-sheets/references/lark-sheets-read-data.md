@@ -1,5 +1,9 @@
 # Lark Sheet Read Data
 
+<!-- feishu-local:overlay:sheets-df-import-path-read-data:start -->
+> **feishu-local**：下文的 `from sheets_df import ...` 需要先把 `lark-sheets` skill 的 `scripts` 目录加入 `sys.path` 或 `PYTHONPATH`（见 [`../SKILL.md`](../SKILL.md) 开头的 feishu-local 说明），不要依赖当前工作目录；该 helper 依赖可选的 pandas。
+<!-- feishu-local:overlay:sheets-df-import-path-read-data:end -->
+
 ## 列格式多样性预探（写公式 / 排序 / 筛选前必做）
 
 > 本节给出"写公式 / 排序 / 筛选前先探清列格式多样性"的正确流程，是主 SKILL.md「飞书表格编辑准则」准则 3（读全再写）在 read_data 工具层的落地。

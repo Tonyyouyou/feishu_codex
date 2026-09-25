@@ -1,5 +1,9 @@
 # Lark Sheet Workbook
 
+<!-- feishu-local:overlay:sheets-df-import-path-workbook:start -->
+> **feishu-local**：下文的 `from sheets_df import ...` 需要先把 `lark-sheets` skill 的 `scripts` 目录加入 `sys.path` 或 `PYTHONPATH`（见 [`../SKILL.md`](../SKILL.md) 开头的 feishu-local 说明），不要依赖当前工作目录；该 helper 依赖可选的 pandas。
+<!-- feishu-local:overlay:sheets-df-import-path-workbook:end -->
+
 ## Sheet 结构变更保守化（编辑类任务必做）
 
 `+sheet-{create|delete|rename|move|copy|hide|unhide|set-tab-color}` 会改变原表的物理结构，是高副作用动作。执行前必须遵守：

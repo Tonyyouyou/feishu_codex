@@ -129,7 +129,7 @@ lark-cli docs +fetch --doc Z1Fj...tnAc \
 
 ## 嵌入电子表格 / 多维表格
 
-返回中可能含 `<sheet>`、`<bitable>`、`<cite file-type="sheets|bitable">`。内部数据无法通过 `docs +fetch` 获取，提取 `token` 等属性后切到 [`lark-sheets`](../../lark-sheets/SKILL.md) / [`lark-base`](../../lark-base/SKILL.md) 下钻，详见 [SKILL.md 快速决策](../SKILL.md) 路由表。
+返回中可能含 `<sheet>`、`<bitable>`、`<cite file-type="sheets|bitable">`。内部数据无法通过 `docs +fetch` 获取。电子表格提取 `token` 等属性后切到 [`lark-sheets`](../../lark-sheets/SKILL.md) 下钻；多维表格在 feishu-local 中不下钻，作为未支持的嵌入资源报告（附 token）。
 
 ## 参考
 

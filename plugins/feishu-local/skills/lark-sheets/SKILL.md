@@ -12,6 +12,10 @@ metadata:
 
 **CRITICAL — 开始前 MUST 先用 Read 工具读取 [`../lark-shared/SKILL.md`](../lark-shared/SKILL.md)，其中包含认证、权限处理。**
 
+<!-- feishu-local:overlay:sheets-df-import-path:start -->
+> **feishu-local**：使用 [`scripts/sheets_df.py`](scripts/sheets_df.py) 时，先把本 skill 的 `scripts` 目录加入 `sys.path`（`sys.path.insert(0, "<lark-sheets skill 目录>/scripts")`）或 `PYTHONPATH`，再 `from sheets_df import ...`，不要依赖当前工作目录。该 helper 依赖 pandas（可选）；未安装 pandas 时改用 `+table-put` / `+table-get` 的纯 JSON 方式。执行规则以 [`../feishu-office/references/local-policy.md`](../feishu-office/references/local-policy.md) 为准。
+<!-- feishu-local:overlay:sheets-df-import-path:end -->
+
 ## 术语约定
 
 下列词在本 skill 各文档中可能交替出现，但**指同一对象**；解析用户口语时按此映射，不要当成不同概念：

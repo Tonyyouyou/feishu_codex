@@ -4,11 +4,15 @@
 
 ## 调用方式
 
+<!-- feishu-local:overlay:doc-word-stat-skill-dir:start -->
+> **feishu-local**：脚本位于 [`../scripts/doc_word_stat.py`](../scripts/doc_word_stat.py)。`$LARK_DOC_SKILL_DIR` 指 `lark-doc` skill 目录的绝对路径，即本文件所在 `references/` 的上一级目录（Claude Code 加载 skill 时会给出该目录）。在同一次 shell 调用中先执行 `LARK_DOC_SKILL_DIR='<lark-doc skill 目录>'`，再用分号或换行接下列命令；保留引号以支持含空格的路径，不要依赖当前工作目录。
+<!-- feishu-local:overlay:doc-word-stat-skill-dir:end -->
+
 在线文档使用 XML full 内容，并让脚本读取 `docs +fetch --format json` 的 envelope：
 
 ```bash
 lark-cli docs +fetch --doc "$URL" --doc-format xml --detail full --format json \
-  | python3 skills/lark-doc/scripts/doc_word_stat.py --protocol xml --lark-json --pretty
+  | python3 "$LARK_DOC_SKILL_DIR/scripts/doc_word_stat.py" --protocol xml --lark-json --pretty
 ```
 
 `$URL` 可以是用户给出的 docx/wiki URL，也可以是可被 `docs +fetch` 解析的 token。
@@ -24,7 +28,7 @@ lark-cli docs +fetch --doc "$URL" --doc-format xml --detail full --format json \
 
 ```bash
 lark-cli docs +fetch --doc "$URL" --doc-format xml --detail full --format json \
-  | python3 skills/lark-doc/scripts/doc_word_stat.py --protocol xml --lark-json --pretty --fail-on-unsupported --fail-on-unknown
+  | python3 "$LARK_DOC_SKILL_DIR/scripts/doc_word_stat.py" --protocol xml --lark-json --pretty --fail-on-unsupported --fail-on-unknown
 ```
 
 ## 如何读取结果

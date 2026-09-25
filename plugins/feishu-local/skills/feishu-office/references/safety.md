@@ -1,6 +1,6 @@
 # Feishu Write Safety
 
-Apply these rules to every write operation.
+Apply these rules to every write operation, together with [local-policy.md](local-policy.md).
 
 ## Routine Writes
 
@@ -8,24 +8,11 @@ An explicit user request authorizes a narrow append, exact text replacement, bou
 
 ## Confirm Again
 
-Require explicit confirmation immediately before:
-
-- Full document overwrite or history revert.
-- Document, sheet, row, column, block, comment, or file deletion.
-- Permission or sharing changes.
-- Clearing a large or unspecified spreadsheet range.
-- Replacing many matches when the affected count was not stated.
-- Any command that exits with code 10 and `error.type == "confirmation_required"`.
-
-Show the action, resource title or URL, affected block/range, and whether recovery is available. After approval, retry the original argv with `--yes` appended. Never reconstruct the command through a shell string.
+The Confirmation section of the local policy lists the operations that need a second, explicit answer, including every command that exits with code 10 and `confirmation_required`. When asking, show the action, resource title or URL, affected block/range/member/version, and whether recovery is available. Add `--yes` only after that answer, as described in the Command Construction section; never reconstruct the command through a shell string.
 
 ## Credentials
 
-- Keep App Secret and tokens in the CLI's macOS Keychain-backed store.
-- Never print credential files or raw authorization JSON.
-- Display the verification URL because the user must open it, but do not persist the device code.
-- Delete temporary QR images after the authorization flow.
-- Do not copy credentials between Macs. Authorize each Mac independently.
+Follow the Credentials and Authorization QR Codes sections of the local policy. Do not copy credentials between Macs; authorize each Mac independently.
 
 ## Retry Discipline
 

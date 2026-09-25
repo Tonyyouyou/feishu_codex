@@ -24,11 +24,14 @@ const checksumPath = `${archivePath}.sha256`;
 const stagingRoot = mkdtempSync(join(tmpdir(), "feishu-local-package-"));
 const stagingDir = join(stagingRoot, PACKAGE_DIR_NAME);
 
+// Local working directories that never belong in a distributed package.
+const EXCLUDED_TOP_LEVEL = new Set([".git", "dist", ".humanize"]);
+
 function includeSource(sourcePath) {
   const pathFromRoot = relative(ROOT, sourcePath);
   if (!pathFromRoot) return true;
   const firstPart = pathFromRoot.split("/")[0];
-  if (firstPart === ".git" || firstPart === "dist") return false;
+  if (EXCLUDED_TOP_LEVEL.has(firstPart)) return false;
   return basename(sourcePath) !== ".DS_Store";
 }
 

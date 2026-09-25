@@ -5,6 +5,15 @@ description: "Use for lark-cli setup/auth tasks: auth login/status/logout, user 
 
 # lark-cli 共享规则
 
+<!-- feishu-local:overlay:local-policy:start -->
+> **feishu-local 本地策略**：本插件以 [`../feishu-office/references/local-policy.md`](../feishu-office/references/local-policy.md) 为准，它优先于本文件以及其他 `lark-*` skill 与 reference 中的冲突内容。执行任何 `lark-cli` 命令前，先用 Read 工具完整读取它。要点：
+>
+> - 个人资源使用 `--as user`，不要静默改用 `--as bot`。
+> - 删除、覆盖、历史或版本回滚、权限与成员变更（含 Wiki 成员增删）、大范围清除，以及退出码 10 的 `confirmation_required`：先向用户展示具体动作与目标，并等待明确答复。即使 CLI 不设门禁、上游示例已带 `--yes`，也要先确认。
+> - 不要运行 `lark-cli update`；只申请任务所需的最小授权范围，不默认使用 `--domain all`。
+> - Base 记录与表级操作、文档内嵌 Base 的下钻、`lark-markdown`、IM、OKR、slides、通讯录与笔记不在支持范围内；需要未打包的 skill 时停止并说明。
+<!-- feishu-local:overlay:local-policy:end -->
+
 本技能指导你如何通过lark-cli操作飞书资源, 以及有哪些注意事项。
 
 ## 配置初始化
@@ -137,13 +146,9 @@ lark-cli 命令执行后，如果检测到新版本，JSON 输出中会包含 `_
 LARKSUITE_CLI_NO_UPDATE_NOTIFIER=1 LARKSUITE_CLI_NO_SKILLS_NOTIFIER=1 <lark-cli command>
 ```
 
-当你在输出中看到 `_notice.update` 时，先完成用户当前请求；如仍相关，再简短告知可运行：
+当你在输出中看到 `_notice.update` 时，先完成用户当前请求；如仍相关，再简短告知用户在 feishu-local 仓库中运行 `update.command`。
 
-```bash
-lark-cli update
-```
-
-**重要**：始终使用 `lark-cli update` 更新，它会同时更新 CLI 和 AI Skills。
+**重要（feishu-local）**：不要运行 `lark-cli update`。本插件锁定 CLI 与内置 Skills 的版本，更新统一通过 `update.command` 完成。
 
 ## JSON 输出契约
 
@@ -193,14 +198,14 @@ lark-cli 对高风险写操作（`risk: "high-risk-write"`）有强制确认门�
 
 1. **识别**：看到子进程 exit code = `10` 且 stderr JSON 里 `error.type == "confirmation_required"`
 2. **向用户确认**：把 `error.risk.action` 和关键参数展示给用户，明确告知"这是高风险操作"，等待用户显式同意
-3. **用户同意** → 在你**原始 argv 的末尾追加 `--yes`** 后重试
+3. **用户同意** → 按 feishu-local 本地策略把 `--yes` 加入实际 CLI 参数（位于 heredoc 起始符与管道之前，且仅用于支持该参数的命令）后重试
 4. **用户拒绝** → 终止流程，不要擅自改写参数或跳过门禁
 
 **绝对不允许**：
 - 看到 exit 10 就默认加 `--yes` 静默重试（这等于禁用门禁）
 - 把 `confirmation_required` 当网络错误/权限错误处理
 - 在用户没明确同意的前提下追加 `--yes` 重试
-- 用 `sh -c` 等 shell 方式拼接命令重试——用 `exec.Command(argv...)` 参数数组形式，避免 shell 解析把用户参数当作语法
+- 用 `sh -c`、`bash -c`、`zsh -c`、`eval` 等 shell 方式拼接命令重试——有进程 API 时用参数数组；使用 shell 时正确引用每个参数，复杂内容经 stdin 或带引号的 heredoc 传入
 
 提前预判：想先让用户 review 危险操作的具体请求，调用时加 `--dry-run`——它不触发门禁，会打印完整请求详情（URL / body / params），你可以把这个预览给用户看过再去真正执行。
 

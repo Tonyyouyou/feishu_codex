@@ -1,5 +1,9 @@
 # 飞书思维笔记（Mindnote）
 
+<!-- feishu-local:overlay:doc-mindnote-unsupported:start -->
+> **feishu-local**：思维笔记（mindnotes）与笔记（note）不在本插件的支持范围内，不要调用下文命令；用户需要时停止并说明。
+<!-- feishu-local:overlay:doc-mindnote-unsupported:end -->
+
 > **前置条件：** 先阅读 [`../SKILL.md`](../SKILL.md) 和 [`../../lark-shared/SKILL.md`](../../lark-shared/SKILL.md) 了解认证、全局参数和路由规则。
 
 当用户要操作思维笔记时，入口属于 `lark-doc`，但实际执行命令使用 `lark-cli mindnotes nodes list/create`，不是 `docs +...`。

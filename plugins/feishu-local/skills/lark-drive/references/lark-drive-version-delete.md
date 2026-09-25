@@ -2,7 +2,7 @@
 
 > **前置条件：** 先阅读 [`../lark-shared/SKILL.md`](../../lark-shared/SKILL.md) 了解认证、全局参数和安全规则。
 
-删除指定的历史版本。该 shortcut 同时支持 `--as user` 和 `--as bot`；自动化场景推荐使用 `--as bot`。
+删除指定的历史版本。该 shortcut 同时支持 `--as user` 和 `--as bot`；feishu-local 中个人资源使用 `--as user`，执行前先向用户确认。
 
 ## 命令
 

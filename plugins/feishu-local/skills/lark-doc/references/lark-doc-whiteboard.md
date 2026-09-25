@@ -4,6 +4,10 @@
 
 ## 两个 Skill 的职责边界
 
+<!-- feishu-local:overlay:doc-whiteboard-scope:start -->
+> **feishu-local**：只支持通过文档 XML 一次性新建内容完整的画板（mermaid、plantuml 或 SVG）。不要先插入空白画板再编辑，不要编辑已有画板，也不要调用 `whiteboard` 命令或启动 lark-whiteboard SubAgent；需要这些能力时停止并说明。查看画板效果可用 `docs +media-download --type whiteboard` 下载缩略图。
+<!-- feishu-local:overlay:doc-whiteboard-scope:end -->
+
 | Skill             | 核心职责                                                      | 约束                              |
 |-------------------|-----------------------------------------------------------|---------------------------------|
 | `lark-doc`        | 识别画板机会、使用 Mermaid/SVG 创建图表、调度 SubAgent、插入简单 SVG 画板或复杂空白画板 | 主 Agent 不直接创作画板内容；              |

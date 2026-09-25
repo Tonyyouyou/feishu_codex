@@ -1,0 +1,14 @@
+{
+  "name": "feishu-local",
+  "description": "Feishu Local plugin installed on this Mac by install.command.",
+  "owner": {
+    "name": "Personal"
+  },
+  "plugins": [
+    {
+      "name": "feishu-local",
+      "source": "./",
+      "description": "Read and edit personal Feishu documents, spreadsheets, Drive files, and Wiki content through the local lark-cli installation."
+    }
+  ]
+}
