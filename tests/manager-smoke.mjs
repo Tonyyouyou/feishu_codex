@@ -268,6 +268,29 @@ try {
   assert.equal(repoint.status, 0, repoint.output);
   assert.match(repoint.output, /改为安装副本/);
   assert.deepEqual(claudeState(repointEnv).marketplaces.map((item) => item.path), [join(repointHome, "plugins", "feishu-local")]);
+  // Unless the old marketplace also serves another plugin, listed or installed:
+  // re-pointing it would leave that plugin without its marketplace.
+  for (const [label, extraInstalled] of [["repoint-consumer", true], ["repoint-catalog", false]]) {
+    const dir = join(sandbox, label);
+    const old = join(dir, "old marketplace");
+    mkdirSync(join(old, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(old, "fl", ".claude-plugin"), { recursive: true });
+    writeFileSync(join(old, "fl", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "feishu-local", version: "0.1.0" }));
+    writeFileSync(
+      join(old, ".claude-plugin", "marketplace.json"),
+      JSON.stringify({ name: "feishu-local", plugins: [{ name: "feishu-local", source: "./fl" }, { name: "extra", source: "./extra" }] }),
+    );
+    const env = isolatedEnv({ home: makeHome(join(dir, "home")), binDir, sandbox: dir });
+    const plugins = [{ id: CLAUDE_ID, version: "0.1.0", scope: "user", enabled: true }];
+    if (extraInstalled) plugins.push({ id: "extra@feishu-local", version: "1.0.0", scope: "user", enabled: true });
+    writeFileSync(env.FAKE_CLAUDE_STATE, JSON.stringify({ marketplaces: [{ name: "feishu-local", source: "directory", path: old, installLocation: old }], plugins }));
+    const result = runManager(env, "install");
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /其中还有 extra/, label);
+    assert.match(result.output, /Claude Code: 需按上方提示完成/);
+    assert.equal(callsMatching(claudeCalls(env), ["plugin", "marketplace", "add"]).length, 0, label);
+    assert.deepEqual(claudeState(env).marketplaces.map((item) => item.path), [old]);
+  }
 
   // Install from a clone, update from it, then delete the clone: both hosts keep
   // working from the installed copy.

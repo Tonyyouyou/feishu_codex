@@ -371,6 +371,19 @@ export function registerWithClaude({ claude, pluginPath, mode = "install", log =
       log(`[WARN] Claude Code 已有同名 marketplace ${CLAUDE_MARKETPLACE_NAME}，指向 ${location ?? "未知位置"}，与本插件无关，未做修改。请先处理该 marketplace 后重新运行 install.command。`);
       return false;
     }
+    // Re-pointing replaces that marketplace's catalog, so every other plugin
+    // it lists or has installed would lose its marketplace.
+    const others = otherCatalogPlugins(location);
+    const inventory = listClaude(claude, ["plugin", "list", "--json"]);
+    const consumers = (inventory ?? []).filter(
+      (item) => typeof item?.id === "string" && item.id.endsWith(`@${CLAUDE_MARKETPLACE_NAME}`) && item.id !== CLAUDE_PLUGIN_ID,
+    );
+    const listedOnly = (others ?? []).filter((name) => !consumers.some((item) => item.id === `${name}@${CLAUDE_MARKETPLACE_NAME}`));
+    if (others === null || !inventory || others.length || consumers.length) {
+      const what = others === null || !inventory ? "无法确认其中是否还有其他插件" : `其中还有 ${[...consumers.map(describeInstall), ...listedOnly].join("、")}`;
+      log(`[WARN] Claude Code marketplace ${CLAUDE_MARKETPLACE_NAME} 指向 ${location}，${what}；改指向安装副本会让它们失效，未做修改。如不再需要这些插件，先卸载或移走它们后重新运行 install.command。`);
+      return false;
+    }
     log(`Claude Code marketplace ${CLAUDE_MARKETPLACE_NAME} 原指向 ${location}，改为安装副本 ${pluginPath}。`);
   }
   if (!pointsHere) {
