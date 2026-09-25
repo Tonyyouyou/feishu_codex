@@ -1,0 +1,15 @@
+{
+  "name": "feishu-local",
+  "version": "0.1.0",
+  "description": "Read and edit personal Feishu documents, spreadsheets, Drive files, and Wiki content through the local lark-cli installation.",
+  "author": {
+    "name": "Personal"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "documents",
+    "spreadsheets",
+    "local"
+  ]
+}

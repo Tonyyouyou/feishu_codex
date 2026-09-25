@@ -1,0 +1,180 @@
+// Test doubles for the command-line tools the manager drives. Every fake
+// records its argv so tests can assert exactly what the manager ran.
+
+import { chmodSync, cpSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const PLUGIN_SOURCE = join(ROOT, "plugins", "feishu-local");
+export const MANAGER = join(PLUGIN_SOURCE, "scripts", "manager.mjs");
+
+export function writeExecutable(path, contents) {
+  writeFileSync(path, contents, { mode: 0o755 });
+  chmodSync(path, 0o755);
+}
+
+export function writeFakeNpm(binDir) {
+  writeExecutable(
+    join(binDir, "npm"),
+    `#!/bin/zsh
+if [[ "$1" == "prefix" ]]; then
+  print -r -- "$HOME/.npm-global"
+elif [[ "$1" == "view" ]]; then
+  print -r -- '"1.0.69"'
+fi
+exit 0
+`,
+  );
+}
+
+export function writeFakeLarkCli(binDir) {
+  writeExecutable(
+    join(binDir, "lark-cli"),
+    `#!/bin/zsh
+if [[ "$1" == "version" || "$1" == "--version" ]]; then
+  print -r -- "lark-cli version 1.0.69"
+elif [[ "$1" == "auth" && "$2" == "status" ]]; then
+  print -r -- '{"identity":"user","verified":true,"accessToken":"super-secret-token","device_code":"super-secret-device-code","identities":{"user":{"userName":"Test User","tokenStatus":"valid","scope":["docs:read"]}}}'
+fi
+exit 0
+`,
+  );
+}
+
+export function writeFakeCodex(binDir) {
+  writeExecutable(
+    join(binDir, "codex"),
+    `#!/bin/zsh
+print -r -- "$*" >> "$FAKE_CODEX_LOG"
+exit 0
+`,
+  );
+}
+
+// A stateful stand-in for the `claude plugin` subcommands the installer uses.
+// State lives in FAKE_CLAUDE_STATE; FAKE_CLAUDE_FAIL=1 makes every call fail.
+export function writeFakeClaude(binDir) {
+  writeExecutable(
+    join(binDir, "claude"),
+    `#!${process.execPath}
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { join, resolve } = require("node:path");
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(args) + "\\n");
+if (process.env.FAKE_CLAUDE_FAIL === "1") {
+  console.error("simulated claude failure");
+  process.exit(1);
+}
+const statePath = process.env.FAKE_CLAUDE_STATE;
+const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { marketplaces: [], plugins: [] };
+const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
+const done = (code, out) => { if (out !== undefined) console.log(out); process.exit(code); };
+function pluginVersion(id) {
+  const [name, marketplaceName] = id.split("@");
+  const marketplace = state.marketplaces.find((item) => item.name === marketplaceName);
+  if (!marketplace) return null;
+  const manifest = JSON.parse(readFileSync(join(marketplace.path, ".claude-plugin", "marketplace.json"), "utf8"));
+  const entry = manifest.plugins.find((item) => item.name === name);
+  if (!entry) return null;
+  return JSON.parse(readFileSync(join(marketplace.path, entry.source, ".claude-plugin", "plugin.json"), "utf8")).version;
+}
+const [group, action, ...rest] = args;
+if (group !== "plugin") done(2);
+if (action === "marketplace") {
+  const [sub, target] = rest;
+  if (sub === "list") done(0, JSON.stringify(state.marketplaces));
+  if (sub === "add") {
+    const dir = resolve(target);
+    const manifest = JSON.parse(readFileSync(join(dir, ".claude-plugin", "marketplace.json"), "utf8"));
+    state.marketplaces = state.marketplaces.filter((item) => item.name !== manifest.name);
+    state.marketplaces.push({ name: manifest.name, source: "directory", path: dir, installLocation: dir });
+    save();
+    done(0);
+  }
+  if (sub === "remove") {
+    const before = state.marketplaces.length;
+    state.marketplaces = state.marketplaces.filter((item) => item.name !== target);
+    state.plugins = state.plugins.filter((item) => !item.id.endsWith("@" + target));
+    save();
+    done(before === state.marketplaces.length ? 1 : 0);
+  }
+  done(2);
+}
+if (action === "list") done(0, JSON.stringify(state.plugins));
+const id = rest[0];
+const current = state.plugins.find((item) => item.id === id);
+if (action === "install") {
+  const version = pluginVersion(id);
+  if (!version) done(1);
+  if (!current) state.plugins.push({ id, version, scope: "user", enabled: true });
+  save();
+  done(0);
+}
+if (!current) done(1);
+if (action === "uninstall") state.plugins = state.plugins.filter((item) => item.id !== id);
+else if (action === "enable") current.enabled = true;
+else if (action === "update") current.version = pluginVersion(id);
+else done(2);
+save();
+done(0);
+`,
+  );
+}
+
+export function readLines(path) {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").filter(Boolean);
+}
+
+export function readClaudeCalls(path) {
+  return readLines(path).map((line) => JSON.parse(line));
+}
+
+// Environment for a manager run that cannot reach the real user's tools or
+// configuration: HOME and the CLI config directories point into the sandbox,
+// PATH holds only the fake bin directory and system directories.
+export function isolatedEnv({ home, binDir, sandbox, extra = {} }) {
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/^(?:CLAUDE|CODEX|FAKE_)/.test(key)) continue;
+    env[key] = value;
+  }
+  return {
+    ...env,
+    HOME: home,
+    PATH: `${binDir}:/usr/bin:/bin`,
+    CLAUDE_CONFIG_DIR: join(sandbox, "claude-config"),
+    CODEX_HOME: join(sandbox, "codex-home"),
+    FAKE_CLAUDE_LOG: join(sandbox, "claude.log"),
+    FAKE_CLAUDE_STATE: join(sandbox, "claude-state.json"),
+    FAKE_CODEX_LOG: join(sandbox, "codex.log"),
+    ...extra,
+  };
+}
+
+// Copies the repository (without git metadata or local work files) so a test
+// can run the manager from a clone it is free to modify or delete.
+export function copyRepository(destination) {
+  cpSync(ROOT, destination, {
+    recursive: true,
+    filter: (source) => ![".git", ".humanize", "dist"].includes(basename(source)) || dirname(source) !== ROOT,
+  });
+  return destination;
+}
+
+// Modification times of the real user's CLI configuration, used to prove that
+// tests never write outside their sandbox.
+export function realConfigSnapshot() {
+  const home = homedir();
+  const paths = [
+    join(home, ".claude", "settings.json"),
+    join(home, ".claude", "plugins", "installed_plugins.json"),
+    join(home, ".claude", "plugins", "known_marketplaces.json"),
+    join(home, ".agents", "plugins", "marketplace.json"),
+    join(home, ".codex", "config.toml"),
+    join(home, "plugins", "feishu-local"),
+  ];
+  return Object.fromEntries(paths.map((path) => [path, existsSync(path) ? statSync(path).mtimeMs : null]));
+}

@@ -62,6 +62,10 @@ Shortcut 是对常用操作的高级封装（`lark-cli wiki +<verb> [flags]`）�
 
 ## 成员添加流程
 
+<!-- feishu-local:overlay:wiki-member-ids-from-user:start -->
+> **feishu-local**：本插件不执行下列通讯录搜索、群搜索与部门搜索（未打包对应 skill，也不扩大授权范围）。按姓名、群名或部门名添加成员时，请用户直接提供对应的 `open_id`、`chat_id` 或部门 ID。添加或移除成员前，先向用户展示空间、成员与角色并等待明确答复，即使 `wiki +member-add` 不设 CLI 门禁（见 [`../feishu-office/references/local-policy.md`](../feishu-office/references/local-policy.md)）。
+<!-- feishu-local:overlay:wiki-member-ids-from-user:end -->
+
 - 调用 `lark-cli wiki +member-add` 前，先把自然语言里的“人 / 群 / 部门 / 应用”解析成正确的 `--member-id`，不要猜格式。
 - 用户场景默认优先 `--member-type=openid`：用 `lark-cli contact +search-user --query "<姓名/邮箱/手机号>" --format json` 获取 `open_id`。
 - 群组场景使用 `--member-type=openchat`：用 `lark-cli im +chat-search --query "<群名关键词>" --format json` 获取 `chat_id`。

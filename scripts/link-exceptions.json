@@ -1,0 +1,86 @@
+[
+  {
+    "source": "lark-doc/SKILL.md",
+    "target": "../lark-base/SKILL.md",
+    "count": 3,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-doc/SKILL.md",
+    "target": "../lark-note/SKILL.md",
+    "count": 1,
+    "reason": "lark-note 未打包；笔记不在支持范围内"
+  },
+  {
+    "source": "lark-doc/SKILL.md",
+    "target": "../lark-whiteboard/references/lark-whiteboard-update.md",
+    "count": 1,
+    "reason": "lark-whiteboard 未打包；编辑既有画板不在支持范围内"
+  },
+  {
+    "source": "lark-doc/references/lark-doc-fetch.md",
+    "target": "../../lark-base/SKILL.md",
+    "count": 1,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-doc/references/lark-doc-update.md",
+    "target": "../../lark-whiteboard/SKILL.md",
+    "count": 1,
+    "reason": "lark-whiteboard 未打包；编辑既有画板不在支持范围内"
+  },
+  {
+    "source": "lark-doc/references/lark-doc-whiteboard.md",
+    "target": "../../lark-whiteboard/SKILL.md",
+    "count": 3,
+    "reason": "lark-whiteboard 未打包；编辑既有画板不在支持范围内"
+  },
+  {
+    "source": "lark-doc/references/lark-doc-xml-extended-blocks.md",
+    "target": "../../lark-okr/SKILL.md",
+    "count": 1,
+    "reason": "lark-okr 未打包；OKR 不在支持范围内"
+  },
+  {
+    "source": "lark-drive/SKILL.md",
+    "target": "../lark-markdown/SKILL.md",
+    "count": 3,
+    "reason": "lark-markdown 未打包；不在支持范围内"
+  },
+  {
+    "source": "lark-drive/SKILL.md",
+    "target": "../lark-base/SKILL.md",
+    "count": 2,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-drive/references/lark-drive-add-comment.md",
+    "target": "../../lark-base/SKILL.md",
+    "count": 1,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-drive/references/lark-drive-upload.md",
+    "target": "../../lark-markdown/SKILL.md",
+    "count": 1,
+    "reason": "lark-markdown 未打包；不在支持范围内"
+  },
+  {
+    "source": "lark-drive/references/lark-drive-workflow-knowledge-organize-analysis.md",
+    "target": "../../lark-base/SKILL.md",
+    "count": 1,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-drive/references/lark-drive-workflow-knowledge-organize.md",
+    "target": "../../lark-base/SKILL.md",
+    "count": 2,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  },
+  {
+    "source": "lark-wiki/SKILL.md",
+    "target": "../lark-base/SKILL.md",
+    "count": 1,
+    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
+  }
+]

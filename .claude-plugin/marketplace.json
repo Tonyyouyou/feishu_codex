@@ -1,0 +1,14 @@
+{
+  "name": "feishu-local",
+  "description": "Feishu Local plugin for Claude Code, loaded from this repository.",
+  "owner": {
+    "name": "Personal"
+  },
+  "plugins": [
+    {
+      "name": "feishu-local",
+      "source": "./plugins/feishu-local",
+      "description": "Read and edit personal Feishu documents, spreadsheets, Drive files, and Wiki content through the local lark-cli installation."
+    }
+  ]
+}

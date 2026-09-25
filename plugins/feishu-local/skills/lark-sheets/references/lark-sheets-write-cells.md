@@ -1,5 +1,9 @@
 # Lark Sheet Write Cells
 
+<!-- feishu-local:overlay:sheets-df-import-path-write-cells:start -->
+> **feishu-local**：下文的 `from sheets_df import ...` 需要先把 `lark-sheets` skill 的 `scripts` 目录加入 `sys.path` 或 `PYTHONPATH`（见 [`../SKILL.md`](../SKILL.md) 开头的 feishu-local 说明），不要依赖当前工作目录；该 helper 依赖可选的 pandas。
+<!-- feishu-local:overlay:sheets-df-import-path-write-cells:end -->
+
 ## 写入边界 + 回读校验（编辑类任务必做）
 
 1. **明确写入边界**：写入前必须能回答"目标 range 的起止行列号是多少？是否落在用户授权范围内？"。除用户明示要修改的区域外，禁止扩张到原数据列以外或新建 Sheet。

@@ -1,6 +1,6 @@
 # Feishu Local
 
-本地 ChatGPT/Codex 插件，通过官方 `lark-cli` 读写个人飞书文档、电子表格、Drive 和 Wiki。不运行自建云服务，不在不同 Mac 之间同步凭证。
+本地插件，同时支持 ChatGPT/Codex 与 Claude Code，通过官方 `lark-cli` 读写个人飞书文档、电子表格、Drive 和 Wiki。不运行自建云服务，不在不同 Mac 之间同步凭证。
 
 安装包锁定 `@larksuite/cli@1.0.69`，并内置同版本的官方 `lark-shared`、`lark-doc`、`lark-sheets`、`lark-drive`、`lark-wiki` Skills。需要 macOS 和 Node.js 18+（含 npm）。
 
@@ -18,9 +18,36 @@ zsh install.command
 zsh setup.command
 ```
 
-完成授权后重启 ChatGPT，开启一个新任务并选择或提及 `Feishu Local`。可直接提供飞书文档、Wiki 或表格 URL。
+`install.command` 一次完成两侧安装：安装锁定版本的 `lark-cli`，把插件复制到 `~/plugins/feishu-local`，注册到 Codex 个人 marketplace，并在找到 `claude` CLI 时注册到 Claude Code。结束时会分别显示 Codex 与 Claude Code 的注册结果。`setup.command` 完成的飞书授权保存在本机 Keychain，两侧共用，无需分别授权。
+
+完成授权后重启 ChatGPT，开启一个新任务并选择或提及 `Feishu Local`；Claude Code 中开启新会话即可使用。可直接提供飞书文档、Wiki 或表格 URL。
 
 如果 `.command` 文件保留了可执行权限，也可以在 Finder 中双击运行。
+
+## Claude Code
+
+- 适用范围：本机 macOS 上的 Claude Code，包括 CLI 和桌面应用的 Code 标签页。claude.ai 网页、手机和其他机器上的会话无法调用这台 Mac 的本地 CLI，不在支持范围内。
+- 前置条件：Node.js 18+ 与 npm。`install.command` 会执行 `npm i -g @larksuite/cli@1.0.69`；Claude Code 自身需要单独安装。
+- 安装：`install.command` 通过 `claude` CLI 添加一个以 `~/plugins/feishu-local` 为源的本地 marketplace（名为 `feishu-local`），并以 user 范围安装 `feishu-local@feishu-local`。Skills 以 `feishu-local:feishu-office`、`feishu-local:lark-doc` 等名称出现。安装后删除或移动 clone 目录不影响使用。
+- 找不到 `claude` CLI 时（例如只安装了桌面应用），安装器会跳过这一步并打印手动命令。可在终端运行：
+
+  ```bash
+  claude plugin marketplace add ~/plugins/feishu-local --scope user
+  ```
+
+  ```bash
+  claude plugin install feishu-local@feishu-local --scope user
+  ```
+
+  也可以在 Claude Code 会话中运行 `/plugin marketplace add <你的 HOME>/plugins/feishu-local` 与 `/plugin install feishu-local@feishu-local`。
+- 授权：在仓库目录运行 `zsh setup.command`；也可以在 Claude 中让 `feishu-local:lark-shared` 按分步登录流程完成授权。
+- 重载：Claude Code 直接从 `~/plugins/feishu-local` 加载插件。修改仓库内容后，重新运行 `install.command`（或 `update.command`）刷新安装副本，然后开启新会话或运行 `/reload-plugins`。
+- 卸载：`uninstall.command` 会同时移除 Codex 注册和本安装器注册的 Claude 插件与 marketplace，不影响其他 Claude 插件。
+- Python 依赖：`lark-doc` 的字数统计脚本需要 `python3`；`lark-sheets` 的 DataFrame helper（`scripts/sheets_df.py`）另需 pandas，属于可选依赖，未安装时使用纯 JSON 方式读写表格。
+- 重名 Skill：如果曾通过 `npx skills` 等方式把官方 lark Skills 全局安装到 `~/.claude/skills`，Claude 会同时看到 `lark-doc` 与 `feishu-local:lark-doc` 等同名 Skill，全局那份不带本插件的本地策略。建议移除全局副本，或明确使用 `feishu-local:` 前缀的 Skill。
+- 已验证版本：Claude Code 2.1.281。
+
+本插件的所有 Skills 共用一份本地策略 `plugins/feishu-local/skills/feishu-office/references/local-policy.md`：个人资源使用 `--as user`；删除、覆盖、回滚、权限与成员变更等操作前必须先得到用户确认；不运行 `lark-cli update`；只申请最小授权范围。直接调用某个 `lark-*` Skill 时也会先读到这份策略。
 
 ## 其他 Mac
 
@@ -37,8 +64,14 @@ zsh update.command
 zsh uninstall.command
 ```
 
-`validate.command` 只校验本地安装包。`test.command` 使用临时目录模拟安装、诊断和卸载；两者都不访问飞书。`package.command` 生成可跨 Mac 传输的安装包。`update.command` 会显示新版本，并在确认后从官方 tag 同步 CLI 与五套 Skills。`uninstall.command` 只移除插件，不会删除 CLI 或服务端授权。
+`validate.command` 校验插件结构、两份 Claude 清单与 Codex 清单的一致性、本地兼容补丁，以及 Skills 内的相对链接。`test.command` 在临时目录中模拟安装、更新、诊断和卸载，并在本机有 `claude` CLI 时用隔离的配置目录验证 Claude Code 注册；两者都不访问飞书，也不修改你的 Claude 或 Codex 配置。`package.command` 生成可跨 Mac 传输的安装包（不含 `.git`、`dist` 与 `.humanize`）。`doctor.command` 检查插件结构、CLI 版本、飞书授权，以及 Codex 与 Claude Code 的注册状态。
+
+维护分三类：
+
+1. Claude 插件重载：只改了 Skill 文本或策略时，运行 `install.command` 刷新 `~/plugins/feishu-local`，再在 Claude Code 中开启新会话或运行 `/reload-plugins`。
+2. lark-cli 与上游 Skills 同步：`update.command` 会显示新版本，确认后从官方 tag 下载 Skills，在临时目录中规范化、重新应用本地兼容补丁并校验，全部通过后才把五套 Skills、第三方许可声明和 `upstream.lock.json` 一起写入；写入中途失败会恢复旧内容，并且不会继续安装 CLI 或注册插件。上游措辞变化导致补丁无法应用时，更新会中止且不改动现有文件，需要先调整 `plugins/feishu-local/scripts/overlay.mjs`。修改补丁表后，运行 `node plugins/feishu-local/scripts/manager.mjs overlay` 把补丁应用到当前 Skills。
+3. Codex 安装维护：即使没有新的上游版本，`update.command` 也会安装锁定版 CLI、改写 Codex 清单的版本构建元数据、重新复制安装副本、注册 Codex 插件并刷新 Claude 插件注册。`setup.command` 结束时会运行 `doctor`。`uninstall.command` 同时移除 Codex 与 Claude Code 两侧的注册，不会删除 CLI 或服务端授权。
 
 ## 使用边界
 
-纯本地插件可靠支持当前 Mac 上的 Codex 模式。Quick Chat、网页和手机无法直接调用这台 Mac 的本地 CLI。首版不操作飞书多维表格、消息、日历或邮箱。
+纯本地插件支持当前 Mac 上的 Codex 模式，以及本机 Claude Code 的 CLI 和桌面应用 Code 标签页。Quick Chat、网页和手机无法直接调用这台 Mac 的本地 CLI。首版不操作飞书多维表格记录、消息、日历或邮箱，也不编辑已有画板。
