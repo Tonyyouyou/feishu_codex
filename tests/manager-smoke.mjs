@@ -701,7 +701,7 @@ try {
   // when it is set. `value` is the variable, `where` the directory the records
   // are written to (null for none), `alsoDefault` a record in the default
   // location that must be ignored.
-  const recordCase = (label, value, where, contents, expected, { alsoDefault = false } = {}) => {
+  const recordCase = (label, value, where, contents, expected, { alsoDefault = false, lock = false } = {}) => {
     const run = installedScenario(`uninstall-plugins-root-${label}`, { claude: false });
     const knownFor = (copy) => JSON.stringify({ "feishu-local": { source: { source: "directory", path: copy }, installLocation: copy } });
     const target = where?.(run);
@@ -713,8 +713,18 @@ try {
       mkdirSync(join(run.env.CLAUDE_CONFIG_DIR, "plugins"), { recursive: true });
       writeFileSync(join(run.env.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json"), knownFor(run.installedCopy));
     }
-    const env = { ...run.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: typeof value === "function" ? value(run) : value };
-    const result = runManager(env, "uninstall");
+    const env = { ...run.env };
+    const root = typeof value === "function" ? value(run) : value;
+    if (root !== undefined) env.CLAUDE_CODE_PLUGIN_CACHE_DIR = root;
+    // `lock` makes the directory holding the record unsearchable (EACCES).
+    const locked = lock ? target : null;
+    if (locked) chmodSync(locked, 0o000);
+    let result;
+    try {
+      result = runManager(env, "uninstall");
+    } finally {
+      if (locked) chmodSync(locked, 0o755);
+    }
     if (expected) assertKept(result, env, run.installedCopy, expected);
     else {
       assert.equal(result.status, 0, result.output);
@@ -724,6 +734,17 @@ try {
   const customRoot = (run) => join(dirname(run.env.CLAUDE_CONFIG_DIR), "custom plugins");
   recordCase("custom", customRoot, customRoot, null, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
   recordCase("custom-unreadable", customRoot, customRoot, "not-json", /无法读取 Claude Code 的 marketplace 记录 .+custom plugins\/known_marketplaces\.json/);
+  // A record that exists but cannot be reached is unreadable, not missing, in
+  // the default root and in a custom one.
+  recordCase(
+    "default-locked",
+    undefined,
+    (run) => join(run.env.CLAUDE_CONFIG_DIR, "plugins"),
+    null,
+    /无法读取 Claude Code 的 marketplace 记录 .+claude-config\/plugins\/known_marketplaces\.json/,
+    { lock: true },
+  );
+  recordCase("custom-locked", customRoot, customRoot, null, /无法读取 Claude Code 的 marketplace 记录 .+custom plugins\/known_marketplaces\.json/, { lock: true });
   // The custom root decides even when the default location has a record.
   recordCase("custom-missing", customRoot, null, null, null, { alsoDefault: true });
   recordCase("tilde", "~/claude plugins", (run) => join(run.env.HOME, "claude plugins"), null, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
@@ -739,6 +760,21 @@ try {
   const hintRootResult = runManager({ ...hintRoot.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: hintRecordDir }, "update", hintRootManager);
   assert.equal(hintRootResult.status, 0, hintRootResult.output);
   assert.deepEqual(hintSteps(hintRootResult.output), ["add", "update"]);
+  // An install record that cannot be reached is unknown, not "not installed":
+  // a project-only record gives add, install when readable.
+  writeFileSync(join(hintRecordDir, "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [CLAUDE_ID]: [{ scope: "project", projectPath: "/work/demo" }] } }));
+  const hintReadable = runManager({ ...hintRoot.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: hintRecordDir }, "update", hintRootManager);
+  assert.deepEqual(hintSteps(hintReadable.output), ["add", "install"]);
+  chmodSync(hintRecordDir, 0o000);
+  let hintLocked;
+  try {
+    hintLocked = runManager({ ...hintRoot.env, CLAUDE_CODE_PLUGIN_CACHE_DIR: hintRecordDir }, "update", hintRootManager);
+  } finally {
+    chmodSync(hintRecordDir, 0o755);
+  }
+  assert.equal(hintLocked.status, 0, hintLocked.output);
+  assert.deepEqual(hintSteps(hintLocked.output), ["add", "update"]);
+  assert.match(hintLocked.output, /如果提示插件尚未安装，再运行：\n {2}claude plugin install feishu-local@feishu-local --scope user/);
 
   // Without the CLI the same catalog check runs over known_marketplaces.json.
   const noCliForeign = installedScenario("uninstall-no-cli-foreign", { claude: false });

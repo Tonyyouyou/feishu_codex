@@ -165,14 +165,22 @@ function pluginsRoot() {
   return { path: resolve(value), exact: isAbsolute(value) };
 }
 
-// One of Claude's plugin record files. A missing file counts as unreadable
-// when the root is not exact, since another Claude process may keep it elsewhere.
+// One of Claude's plugin record files. Only a confirmed absence (ENOENT) under
+// an exact root is "missing"; under a relative root another Claude process may
+// keep the file elsewhere. Any other failure, such as an unsearchable
+// directory (EACCES), which existsSync would also report as absent, or
+// malformed JSON, is "unreadable".
 function readPluginRecord(name) {
   const root = pluginsRoot();
   const path = join(root.path, name);
-  if (!existsSync(path)) return { path, state: root.exact ? "missing" : "unreadable", value: null };
+  let text;
   try {
-    return { path, state: "ok", value: JSON.parse(readFileSync(path, "utf8")) };
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    return { path, state: error?.code === "ENOENT" && root.exact ? "missing" : "unreadable", value: null };
+  }
+  try {
+    return { path, state: "ok", value: JSON.parse(text) };
   } catch {
     return { path, state: "unreadable", value: null };
   }

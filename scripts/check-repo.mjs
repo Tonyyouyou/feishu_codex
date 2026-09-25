@@ -135,6 +135,7 @@ const README_REQUIRED = [
   ["command 来源按无法确认处理", /`command` 来源的插件要运行命令才知道目录，卸载不会运行它/],
   ["卸载检查插件目录内容", /本地插件目录里的内容也要检查/],
   ["自定义 Claude 插件目录", /设置了 `CLAUDE_CODE_PLUGIN_CACHE_DIR` 时是该变量指定的目录/],
+  ["记录读取失败按无法确认处理", /只有确认记录文件不存在时才视为没有记录/],
   ["会话内手动命令", /\/plugin marketplace add /],
   ["重载方式", /\/reload-plugins/],
   ["Code 标签页需新开会话", /已经开着的 Code 标签页会话[^。\n]*\/reload-plugins`? 也不会切换/],

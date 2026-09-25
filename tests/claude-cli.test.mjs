@@ -5,7 +5,7 @@
 // Skipped when no `claude` executable is available.
 
 import assert from "node:assert/strict";
-import { accessSync, appendFileSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -544,6 +544,27 @@ try {
   assert.equal(existsSync(join(customPlugins, "installed_plugins.json")), true);
   assert.equal(existsSync(join(customEnv.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json")), false);
   const customManager = join(customCopy, "scripts", "manager.mjs");
+  const assertCustomLoads = () => {
+    const entry = JSON.parse(customClaude("plugin", "list", "--json").stdout).find((item) => item.id === ID);
+    assert.equal(entry?.enabled, true);
+    assert.deepEqual(entry.errors ?? [], [], JSON.stringify(entry));
+    assert.match(customClaude("plugin", "details", ID).output, new RegExp(`Skills \\(6\\)\\s+${SKILLS.join(", ")}`));
+    assert.match(readFileSync(skillIn(customCopy), "utf8"), /^---\nname: feishu-office/);
+  };
+  assertCustomLoads();
+  // Records that exist but cannot be reached (EACCES) are not "no records".
+  chmodSync(customPlugins, 0o000);
+  let lockedUninstall;
+  try {
+    lockedUninstall = customRun(customNoCli, customManager, "uninstall");
+  } finally {
+    chmodSync(customPlugins, 0o755);
+  }
+  assert.equal(lockedUninstall.status, 0, lockedUninstall.output);
+  assert.match(lockedUninstall.output, /未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录 .+custom plugins\/known_marketplaces\.json/);
+  assert.doesNotMatch(lockedUninstall.output, /marketplace remove/);
+  assert.equal(existsSync(join(customCopy, ".claude-plugin", "plugin.json")), true, "unreadable records keep the copy");
+  assertCustomLoads();
   const customKept = customRun(customNoCli, customManager, "uninstall");
   assert.equal(customKept.status, 0, customKept.output);
   assert.match(customKept.output, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 marketplace feishu-local/);
