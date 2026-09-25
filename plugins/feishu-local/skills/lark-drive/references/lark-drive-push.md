@@ -36,6 +36,10 @@
 
 ## 命令
 
+<!-- feishu-local:overlay:drive-push-delete-confirm:start -->
+> **feishu-local**：`--delete-remote` 会删除云端文件。执行前先向用户列出将被删除的远端文件并等待明确答复；参数校验与预览不构成同意，确认后才加 `--yes`。
+<!-- feishu-local:overlay:drive-push-delete-confirm:end -->
+
 ```bash
 # 基础用法 —— 把本地 ./repo 推送到云端 fldcXXX
 # 默认 --if-exists=skip：已经存在的远端文件保持不动，只新增、不覆盖。

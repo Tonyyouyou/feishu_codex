@@ -2,6 +2,10 @@
 
 ## 结构性操作影响面预检（清除 / 合并 / 排序 / 移动前必做）
 
+<!-- feishu-local:overlay:sheets-clear-confirm:start -->
+> **feishu-local**：dry-run 与影响面预检不构成用户同意。清除大范围或未明确的区域（含任何 `--scope all`）、删除行列或嵌入对象前，先向用户展示实际范围和影响，等待明确答复后才执行带 `--yes` 的命令。
+<!-- feishu-local:overlay:sheets-clear-confirm:end -->
+
 `+cells-clear`、`+cells-{merge|unmerge}`、`+range-{move|copy|fill|sort}`（移动 / 复制 / 排序 / 自动填充）都会让既有引用关系发生偏移或失效。**操作前必须**先确认以下两点；否则禁止执行：
 
 1. **打印当前合并单元格 + 公式引用 + 数据验证范围**：用 `+sheet-info --include merges` + `+cells-get` 抽样目标区域和它周边的公式 / 透视表 / 图表 / 条件格式 / 筛选器的数据源；评估操作后这些引用是否仍指向正确数据。

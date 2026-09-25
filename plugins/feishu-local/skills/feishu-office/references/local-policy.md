@@ -16,14 +16,14 @@ When an official `lark-*` skill or reference conflicts with this policy, follow 
 
 An explicit user request authorizes a narrow routine write (see [safety.md](safety.md)). Before any of the following, show the exact action and target and wait for the user's explicit answer:
 
-- Deleting a document, sheet, row, column, block, comment, file, folder, or Drive version.
+- Deleting any existing resource, object, or content, including but not limited to documents, sheets, rows, columns, blocks, comments, files, folders, Drive versions, filters, conditional formats, charts, pivot tables, floating images, and cover images. This includes cleanup, repair, and delete-and-recreate steps.
 - `docs +update` in overwrite mode, document history revert, or Drive version revert.
 - Permission, sharing, or membership changes, including adding or removing Wiki space members and creating Wiki spaces.
-- Clearing a large or unspecified spreadsheet range, or replacing many matches when the affected count was not stated.
+- Clearing a large or unspecified spreadsheet range, bulk replacement, or any replacement whose range and count the user's request did not state.
 - `drive +push --delete-remote` and `drive +pull --delete-local`.
 - Any command that exits with code 10 and `error.type == "confirmation_required"`.
 
-This applies even when the CLI does not gate the command (for example `wiki +member-add`) and even when an upstream example already includes `--yes`. Show the action, the resource title or URL, the affected block, range, member, or version, and whether recovery is possible. If the user declines or does not answer, stop.
+This applies to every child operation of a batch command, even when the CLI does not gate the command (for example `wiki +member-add`), and even when an upstream example already includes `--yes`. A dry-run, a preview, parameter validation, a unique match, or a count you inferred is evidence to show the user, not consent. Show the action, the resource title or URL, the affected block, range, member, or version, and whether recovery is possible. If the user declines or does not answer, stop.
 
 ## Command Construction
 
@@ -36,7 +36,7 @@ This applies even when the CLI does not gate the command (for example `wiki +mem
 ## Credentials
 
 - Never print the App Secret, access tokens, refresh tokens, device codes, raw authorization JSON, or credential files.
-- Do not store or reuse a device code or verification URL. Start a new login when authorization is needed again.
+- Use a device code only to finish the login attempt that is in progress, after the user says authorization is done. Never show it to the user, write it to a file, or reuse it for a later login; start a new login instead.
 - Keep credentials in the CLI's macOS Keychain-backed store and authorize each Mac separately.
 
 ## Authorization QR Codes
@@ -57,9 +57,10 @@ Request only the scope or business domain the task needs, such as `--domain docs
 
 This plugin bundles only `lark-shared`, `lark-doc`, `lark-sheets`, `lark-drive`, and `lark-wiki`, and runs on the user's Mac with the local `lark-cli`.
 
-- Base/Bitable: only Drive import, export, and copy, and comments through Drive, are supported. Record and table operations are not supported. Do not drill into Base embedded in a document, even where `lark-doc` says to; report it as an unsupported embedded resource with its token.
-- Whiteboards: creating a new whiteboard through document XML is supported. Editing an existing whiteboard, and mind maps that depend on a whiteboard, are not supported.
-- `lark-markdown`, IM and messages, OKR, slides, contacts, and notes are not supported.
+- Base/Bitable: only Drive import, export, and copy, and comments through Drive using IDs the user provides, are supported. Record and table operations are not supported. Do not drill into Base embedded in a document, even where `lark-doc` says to; report it as an unsupported embedded resource with its token.
+- Whiteboards: creating a new whiteboard with its complete content (mermaid, PlantUML, or SVG) through document XML is supported. Inserting a blank whiteboard to fill in later, editing an existing whiteboard, and mind maps that depend on a whiteboard are not supported.
+- `lark-markdown`, IM and messages, OKR, slides (including importing files as slides), contacts, notes (`note`), and mind notes (`mindnotes`) are not supported. These limits apply even when a bundled command accepts that resource type.
+- Contact, IM, and department lookups, including raw OpenAPI calls, are not available. Whenever a task needs a user, group, or department ID, ask the user for it.
 - If a task needs a skill that is not bundled, stop and say so. Do not read missing skill files and do not improvise raw OpenAPI calls.
 - To add Wiki space members by person, group, or department name, ask the user for the matching ID (open_id, chat_id, or department ID). Do not look it up.
 

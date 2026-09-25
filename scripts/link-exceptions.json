@@ -18,12 +18,6 @@
     "reason": "lark-whiteboard 未打包；编辑既有画板不在支持范围内"
   },
   {
-    "source": "lark-doc/references/lark-doc-fetch.md",
-    "target": "../../lark-base/SKILL.md",
-    "count": 1,
-    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
-  },
-  {
     "source": "lark-doc/references/lark-doc-update.md",
     "target": "../../lark-whiteboard/SKILL.md",
     "count": 1,
@@ -51,12 +45,6 @@
     "source": "lark-drive/SKILL.md",
     "target": "../lark-base/SKILL.md",
     "count": 2,
-    "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
-  },
-  {
-    "source": "lark-drive/references/lark-drive-add-comment.md",
-    "target": "../../lark-base/SKILL.md",
-    "count": 1,
     "reason": "lark-base 未打包；本地策略把 Base 记录与表级操作列为不支持"
   },
   {

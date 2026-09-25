@@ -2,6 +2,10 @@
 
 ## 写入边界 + 回读校验
 
+<!-- feishu-local:overlay:sheets-batch-confirm:start -->
+> **feishu-local**：`+batch-update` 与 `+cells-batch-clear` 含清除、删除或大范围替换时，dry-run 不构成用户同意；先向用户展示全部子操作合并后的影响范围，等待明确答复后才执行带 `--yes` 的命令。
+<!-- feishu-local:overlay:sheets-batch-confirm:end -->
+
 `+batch-update` 把多次写入打包成单次请求，但每个子操作仍受编辑类任务硬性默认规则约束：
 
 1. **目标 range 必须落在用户授权范围内**：除用户明示要修改的区域外，子操作禁止扩张到无关单元格 / 列 / Sheet。规划 range 时先确认每个子操作的边界。

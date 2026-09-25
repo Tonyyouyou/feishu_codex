@@ -124,6 +124,10 @@ lark-cli docs +update --doc "<doc_id>" --command block_replace \
 
 ### block_delete — 删除指定 block
 
+<!-- feishu-local:overlay:doc-update-block-delete-confirm:start -->
+> **feishu-local**：删除 block 前必须向用户展示要删除的 block 及其内容摘要，并等待明确答复后再执行。
+<!-- feishu-local:overlay:doc-update-block-delete-confirm:end -->
+
 ```bash
 # 删除多个块时用逗号 "," 分隔
 lark-cli docs +update --doc "<doc_id>" --command block_delete \
@@ -131,6 +135,10 @@ lark-cli docs +update --doc "<doc_id>" --command block_delete \
 ```
 
 ### overwrite — 全文覆盖
+
+<!-- feishu-local:overlay:doc-update-overwrite-confirm:start -->
+> **feishu-local**：全文覆盖前必须向用户展示文档与将被替换的内容范围，说明旧 block ID 会失效、可通过文档历史恢复，并等待新的明确答复后再执行。
+<!-- feishu-local:overlay:doc-update-overwrite-confirm:end -->
 
 ```bash
 lark-cli docs +update --doc "<doc_id>" --command overwrite \
@@ -229,6 +237,10 @@ lark-cli docs +update --doc "<doc_id>" --command str_replace \
 ```
 
 ## 画板处理
+
+<!-- feishu-local:overlay:doc-update-whiteboard-unsupported:start -->
+> **feishu-local**：编辑已有画板不在支持范围内，不要按下文启动 SubAgent 或调用 `lark-whiteboard`；新增画板只能通过文档 XML 一次写入完整内容（mermaid、plantuml 或 SVG）。
+<!-- feishu-local:overlay:doc-update-whiteboard-unsupported:end -->
 
 > **`docs +update` 不能直接编辑已有画板的内容。** 本命令只能**新增**画板块；要修改已有画板，先用 `docs +fetch` 取到 `<whiteboard token="...">`，再按 [`lark-doc-whiteboard.md`](lark-doc-whiteboard.md) 启动 SubAgent 读取 [`lark-whiteboard`](../../lark-whiteboard/SKILL.md) 并写入。
 

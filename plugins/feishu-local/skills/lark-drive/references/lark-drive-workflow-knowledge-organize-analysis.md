@@ -21,7 +21,7 @@ MUST:
 1. Build `low_confidence_items`.
 2. Apply `Low-Confidence Partial Read`.
 3. Read only supported docs through `lark-doc-fetch`.
-4. Switch to `lark-sheets` / `lark-base` only when sheet / bitable title and path are insufficient.
+4. Switch to `lark-sheets` only when a sheet's title and path are insufficient. feishu-local does not read Base data: classify a bitable from its title and path, or mark it for review.
 5. Record read evidence for classification.
 6. Continue reading low-confidence resources in internal batches until all supported low-confidence resources in the current inventory are processed or a blocker occurs.
 7. Apply `Analysis Progress Reporting`.
