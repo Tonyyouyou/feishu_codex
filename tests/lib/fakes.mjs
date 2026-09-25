@@ -95,7 +95,14 @@ function pluginSource(id) {
   const manifest = JSON.parse(readFileSync(join(marketplace.path, ".claude-plugin", "marketplace.json"), "utf8"));
   const entry = manifest.plugins.find((item) => item.name === name);
   if (!entry) return null;
-  const dir = join(marketplace.path, entry.source);
+  // As the real CLI: "." and "./…" from the marketplace root, a bare name
+  // under metadata.pluginRoot, anything else is refused.
+  const source = entry.source;
+  const pluginRoot = manifest.metadata?.pluginRoot;
+  let dir = null;
+  if (source === "." || (typeof source === "string" && source.startsWith("./"))) dir = join(marketplace.path, source);
+  else if (typeof source === "string" && !source.includes("/") && typeof pluginRoot === "string") dir = join(marketplace.path, pluginRoot, source);
+  if (!dir) return null;
   const version = JSON.parse(readFileSync(join(dir, ".claude-plugin", "plugin.json"), "utf8")).version;
   return { dir, version, name, marketplaceName };
 }

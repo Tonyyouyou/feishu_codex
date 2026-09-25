@@ -5,7 +5,7 @@
 // Skipped when no `claude` executable is available.
 
 import assert from "node:assert/strict";
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -322,6 +322,115 @@ try {
   const afterForeign = manager(installedManager, "uninstall");
   assert.equal(afterForeign.status, 0, afterForeign.output);
   assert.equal(existsSync(installedCopy), false);
+
+  // Other ways another marketplace loads a plugin through the installed copy.
+  // Uninstall must leave that plugin loadable: registered, enabled, no load
+  // errors, and the files it reads still readable (a link-mode command source
+  // reports no error once its target is gone, so the files are what counts).
+  // Once it is removed, running uninstall again deletes the copy.
+  const foreignCase = (label, setup, pattern, installFlags = []) => {
+    reinstall();
+    const { root, catalog, readable = [] } = setup();
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: label, owner: { name: "test" }, ...catalog }));
+    const foreignId = `${catalog.plugins[0].name}@${label}`;
+    assert.equal(claude("plugin", "marketplace", "add", root, "--scope", "user").status, 0);
+    const installed = claude("plugin", "install", foreignId, "--scope", "user", ...installFlags);
+    assert.equal(installed.status, 0, installed.output);
+    const assertLoadable = () => {
+      const foreign = listJson("plugin", "list").find((item) => item.id === foreignId);
+      assert.ok(foreign, `${foreignId} must stay installed`);
+      assert.equal(foreign.enabled, true);
+      assert.deepEqual(foreign.errors ?? [], [], JSON.stringify(foreign));
+      for (const path of [...readable, ...SKILLS.map((skill) => join(foreign.installPath, "skills", skill, "SKILL.md"))]) {
+        assert.match(readFileSync(path, "utf8"), /^---\nname: /, `${label}: ${path} must stay readable`);
+      }
+    };
+    assertLoadable();
+    const kept = manager(installedManager, "uninstall");
+    assert.equal(kept.status, 0, kept.output);
+    assert.match(kept.output, pattern);
+    assert.doesNotMatch(kept.output, /marketplace remove/);
+    assert.equal(listJson("plugin", "list").some((item) => item.id === ID), false, "the installer's own registration goes");
+    assertLoadable();
+    return {
+      assertLoadable,
+      finish: () => {
+        assert.equal(claude("plugin", "uninstall", foreignId, "--scope", "user").status, 0);
+        assert.equal(claude("plugin", "marketplace", "remove", label).status, 0);
+        rmSync(join(root, ".claude-plugin"), { recursive: true, force: true });
+        const finished = manager(installedManager, "uninstall");
+        assert.equal(finished.status, 0, finished.output);
+        assert.equal(existsSync(installedCopy), false, `${label}: the copy goes once nothing uses it`);
+      },
+    };
+  };
+  const skillIn = (dir) => join(dir, "skills", "feishu-office", "SKILL.md");
+  const catalogFor = (source) => ({ plugins: [{ name: "feishu-local", source, description: "consumer" }] });
+
+  // metadata.pluginRoot does not apply to a "./" source, with or without the CLI.
+  const dotUnderRoot = foreignCase(
+    "dot-under-root",
+    () => ({ root: sharedRoot, catalog: { metadata: { pluginRoot: "./lib" }, ...catalogFor("./feishu-local") }, readable: [skillIn(installedCopy)] }),
+    /feishu-local@dot-under-root 仍以 .+ 中的目录为插件源/,
+  );
+  const offline = managerNoCli(installedManager, "uninstall");
+  assert.equal(offline.status, 0, offline.output);
+  assert.match(offline.output, /未找到 claude CLI，Claude Code 仍记录着指向 .+ 的 feishu-local@dot-under-root/);
+  assert.doesNotMatch(offline.output, /marketplace remove/);
+  dotUnderRoot.assertLoadable();
+  dotUnderRoot.finish();
+
+  // A bare name resolves under a pluginRoot written without "./".
+  foreignCase(
+    "bare-root",
+    () => {
+      const root = join(sandbox, "bare root");
+      mkdirSync(join(root, "lib"), { recursive: true });
+      symlinkSync(installedCopy, join(root, "lib", "fl"));
+      return { root, catalog: { metadata: { pluginRoot: "lib" }, plugins: [{ name: "feishu-local", source: "fl", description: "consumer" }] }, readable: [skillIn(join(root, "lib", "fl"))] };
+    },
+    /feishu-local@bare-root 仍以 /,
+  ).finish();
+
+  // A link inside the copy that points elsewhere is deleted with the copy.
+  foreignCase(
+    "outbound-link",
+    () => {
+      const external = join(sandbox, "outbound target");
+      rmSync(external, { recursive: true, force: true });
+      cpSync(installedCopy, external, { recursive: true });
+      symlinkSync(external, join(installedCopy, "alias"));
+      return { root: sharedRoot, catalog: catalogFor("./feishu-local/alias"), readable: [skillIn(join(installedCopy, "alias"))] };
+    },
+    /feishu-local@outbound-link 仍以 /,
+  ).finish();
+
+  // An outside alias that enters the copy through a link and leaves it again.
+  foreignCase(
+    "link-chain",
+    () => {
+      const external = join(sandbox, "chain target");
+      rmSync(external, { recursive: true, force: true });
+      cpSync(installedCopy, external, { recursive: true });
+      symlinkSync(external, join(installedCopy, "inner"));
+      const root = join(sandbox, "chain root");
+      rmSync(root, { recursive: true, force: true });
+      mkdirSync(root, { recursive: true });
+      symlinkSync(join(installedCopy, "inner"), join(root, "entry"));
+      return { root, catalog: catalogFor("./entry"), readable: [skillIn(join(root, "entry"))] };
+    },
+    /feishu-local@link-chain 仍以 /,
+  ).finish();
+
+  // A link-mode command source loads the directory its command prints; the
+  // installer cannot know it without running the command, so it keeps the copy.
+  foreignCase(
+    "command-link",
+    () => ({ root: join(sandbox, "command root"), catalog: catalogFor({ source: "command", command: `echo '${installedCopy}'`, mode: "link" }) }),
+    /无法确认 feishu-local@command-link（command 来源，需运行命令才能知道目录）是否使用/,
+    ["-y"],
+  ).finish();
 
   // Another plugin served by the same marketplace keeps it, and stays enabled.
   reinstall();

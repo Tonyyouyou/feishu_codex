@@ -524,7 +524,7 @@ try {
   writeCatalog(brokenRoot, { name: "broken-mkt", plugins: [] });
   fakeClaude(unreadableForeign.env, "plugin", "marketplace", "add", brokenRoot, "--scope", "user");
   writeFileSync(join(brokenRoot, ".claude-plugin", "marketplace.json"), "not-json");
-  assertKept(runManager(unreadableForeign.env, "uninstall"), unreadableForeign.env, unreadableForeign.installedCopy, /无法读取 marketplace broken-mkt 的清单/);
+  assertKept(runManager(unreadableForeign.env, "uninstall"), unreadableForeign.env, unreadableForeign.installedCopy, /无法确认 marketplace broken-mkt（清单无法读取）是否使用/);
 
   // A local marketplace that loads nothing from the copy does not keep it.
   const unrelatedLocal = installedScenario("uninstall-unrelated-local");
@@ -535,6 +535,100 @@ try {
   assert.equal(unrelatedUninstall.status, 0, unrelatedUninstall.output);
   assert.equal(existsSync(unrelatedLocal.installedCopy), false);
   assert.deepEqual(claudeState(unrelatedLocal.env).marketplaces.map((item) => item.name), ["unrelated-mkt"]);
+
+  // Each source form, registered in a marketplace of its own. `build` returns
+  // the marketplace root and catalog; `expected` is the kept reason, or null
+  // when the copy must be deleted.
+  const writePlugin = (dir) => {
+    mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+    writeFileSync(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "external", version: "1.0.0" }));
+  };
+  const catalogCase = (label, build, expected, { claude = true } = {}) => {
+    const run = installedScenario(`uninstall-${claude ? "" : "no-cli-"}${label}`, { claude });
+    const { root, catalog } = build(run);
+    writeCatalog(root, { name: `${label}-mkt`, ...catalog });
+    if (claude) {
+      fakeClaude(run.env, "plugin", "marketplace", "add", root, "--scope", "user");
+    } else {
+      mkdirSync(join(run.env.CLAUDE_CONFIG_DIR, "plugins"), { recursive: true });
+      writeFileSync(
+        join(run.env.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json"),
+        JSON.stringify({ [`${label}-mkt`]: { source: { source: "directory", path: root }, installLocation: root } }),
+      );
+    }
+    const result = runManager(run.env, "uninstall");
+    if (expected) assertKept(result, run.env, run.installedCopy, expected);
+    else {
+      assert.equal(result.status, 0, result.output);
+      assert.equal(existsSync(run.installedCopy), false, `${label}: the copy must be deleted`);
+    }
+  };
+  const besideCopy = (catalog) => (run) => ({ root: dirname(run.installedCopy), catalog });
+  const entry = (source) => ({ plugins: [{ name: "consumer", source, description: "consumer" }] });
+
+  // pluginRoot applies to bare names only; "./" paths resolve from the root.
+  const dotUnderRoot = besideCopy({ metadata: { pluginRoot: "./lib" }, ...entry("./feishu-local") });
+  catalogCase("dot-under-root", dotUnderRoot, /consumer@dot-under-root-mkt 仍以 /);
+  catalogCase("dot-under-root", dotUnderRoot, /Claude Code 仍记录着指向 .+ 的 consumer@dot-under-root-mkt/, { claude: false });
+  // A bare name under a pluginRoot written without "./".
+  catalogCase(
+    "bare-root",
+    (run) => {
+      const root = join(run.env.HOME, "bare-root");
+      mkdirSync(join(root, "lib"), { recursive: true });
+      symlinkSync(run.installedCopy, join(root, "lib", "fl"));
+      return { root, catalog: { metadata: { pluginRoot: "lib" }, ...entry("fl") } };
+    },
+    /consumer@bare-root-mkt 仍以 /,
+  );
+  // A link inside the copy that points elsewhere is still deleted with it.
+  catalogCase(
+    "outbound-link",
+    (run) => {
+      const external = join(run.env.HOME, "external-plugin");
+      writePlugin(external);
+      symlinkSync(external, join(run.installedCopy, "alias"));
+      return { root: dirname(run.installedCopy), catalog: entry("./feishu-local/alias") };
+    },
+    /consumer@outbound-link-mkt 仍以 /,
+  );
+  // An outside alias that enters the copy and leaves it again.
+  catalogCase(
+    "link-chain",
+    (run) => {
+      const external = join(run.env.HOME, "external-plugin");
+      writePlugin(external);
+      symlinkSync(external, join(run.installedCopy, "inner"));
+      const root = join(run.env.HOME, "chain-root");
+      mkdirSync(root, { recursive: true });
+      symlinkSync(join(run.installedCopy, "inner"), join(root, "entry"));
+      return { root, catalog: entry("./entry") };
+    },
+    /consumer@link-chain-mkt 仍以 /,
+  );
+  // Unresolvable links are unknown.
+  catalogCase(
+    "link-loop",
+    (run) => {
+      const root = join(run.env.HOME, "loop-root");
+      mkdirSync(root, { recursive: true });
+      symlinkSync(join(root, "b"), join(root, "a"));
+      symlinkSync(join(root, "a"), join(root, "b"));
+      return { root, catalog: entry("./a") };
+    },
+    /无法确认 consumer@link-loop-mkt（路径无法解析）是否使用/,
+  );
+  // A command source cannot be decided without running it.
+  const commandSource = besideCopy(entry({ source: "command", command: "echo /elsewhere", mode: "link" }));
+  catalogCase("command", commandSource, /无法确认 consumer@command-mkt（command 来源，需运行命令才能知道目录）是否使用/);
+  catalogCase("command", commandSource, /无法确认 consumer@command-mkt（command 来源，需运行命令才能知道目录）是否使用/, { claude: false });
+  // Forms Claude rejects today are unknown too; an older version may have installed them.
+  for (const [label, source] of [["bare-no-root", "feishu-local"], ["no-prefix", "plugins/feishu-local"], ["climbing", "./x/../feishu-local"]]) {
+    catalogCase(label, besideCopy(entry(source)), new RegExp(`无法确认 consumer@${label}-mkt（无法解析的 source “${source.replaceAll(".", "\\.")}”）是否使用`));
+  }
+  catalogCase("unknown-object", besideCopy(entry({ source: "directory", path: "./feishu-local" })), /无法确认 consumer@unknown-object-mkt（无法识别的 source）是否使用/);
+  // Fetched sources load from Claude's cache and do not keep the copy.
+  catalogCase("fetched", besideCopy(entry({ source: "github", repo: "example/consumer" })), null);
 
   // Without the CLI the same catalog check runs over known_marketplaces.json.
   const noCliForeign = installedScenario("uninstall-no-cli-foreign", { claude: false });

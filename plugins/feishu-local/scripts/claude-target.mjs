@@ -13,7 +13,7 @@ import { constants as fsConstants } from "node:fs";
 import { accessSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { baseVersion, CLAUDE_STAMP_PREFIX } from "./checks.mjs";
 
@@ -76,9 +76,59 @@ function canonical(path) {
   }
 }
 
-function within(path, dir) {
-  const rel = relative(canonical(dir), canonical(path));
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+function entryId(path) {
+  try {
+    const stat = lstatSync(path);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_LINKS = 40;
+
+// Whether resolving `path` uses the directory entry `targetId`. The path is
+// joined lexically, as Claude builds it, then resolved one component at a time
+// the way the kernel does, so link nodes on the way and the components of
+// their targets count, not only the final directory. Entries are compared by
+// lstat identity, which also matches case and firmlink aliases. False when a
+// component is missing (nothing below it resolves); null when the links loop
+// or a component cannot be read.
+function resolvesThrough(path, targetId) {
+  const parents = ["/"];
+  const pending = resolve(path).split("/").filter(Boolean);
+  let links = 0;
+  while (pending.length) {
+    const name = pending.shift();
+    if (name === ".") continue;
+    if (name === "..") {
+      if (parents.length > 1) parents.pop();
+      continue;
+    }
+    const entry = join(parents.at(-1), name);
+    let stat;
+    try {
+      stat = lstatSync(entry);
+    } catch (error) {
+      return error?.code === "ENOENT" || error?.code === "ENOTDIR" ? false : null;
+    }
+    if (`${stat.dev}:${stat.ino}` === targetId) return true;
+    if (!stat.isSymbolicLink()) {
+      parents.push(entry);
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) return null;
+    let target;
+    try {
+      target = readlinkSync(entry);
+    } catch {
+      return null;
+    }
+    if (isAbsolute(target)) parents.splice(1);
+    pending.unshift(...target.split("/").filter(Boolean));
+  }
+  return false;
 }
 
 function marketplaceLocation(entry) {
@@ -375,54 +425,88 @@ function recordedMarketplaces() {
   return Object.entries(known.value).map(([name, entry]) => marketplaceRecord({ ...entry, name }));
 }
 
-// Plugin directories a marketplace catalog resolves locally. String sources
-// are relative to the marketplace root, or to `metadata.pluginRoot` when it is
-// set. Null when the catalog cannot be read.
-function catalogSources(location) {
-  let catalog = join(location, ".claude-plugin", "marketplace.json");
+// Plugin sources Claude fetches into its own cache; nothing is loaded from a
+// local path after installation.
+const FETCHED_SOURCES = new Set(["github", "url", "git-subdir", "npm", "archive"]);
+
+// The local directory a catalog entry loads, following Claude's rules: "." and
+// "./…" resolve from the marketplace root (metadata.pluginRoot does not apply),
+// a bare name resolves under a relative metadata.pluginRoot. Returns { path },
+// {} for a fetched source, or { unknown } when it cannot be decided statically:
+// command sources (Claude reruns the command every session and loads link
+// mode output in place; the installer never runs it), and forms Claude 2.1.281
+// rejects but an older version may have installed.
+function entrySource(source, root, pluginRoot) {
+  if (typeof source === "string") {
+    const parts = source.split("/");
+    if (source === "." || (source.startsWith("./") && !parts.includes("..") && !source.includes("\\"))) {
+      return { path: resolve(root, source) };
+    }
+    const bare = parts.length === 1 && source !== "" && source !== ".." && !source.includes("\\");
+    const rootUsable = typeof pluginRoot === "string" && !isAbsolute(pluginRoot) && !pluginRoot.split("/").includes("..");
+    if (bare && rootUsable) return { path: resolve(root, pluginRoot, source) };
+    return { unknown: `无法解析的 source “${source}”` };
+  }
+  if (FETCHED_SOURCES.has(source?.source)) return {};
+  if (source?.source === "command") return { unknown: "command 来源，需运行命令才能知道目录" };
+  return { unknown: "无法识别的 source" };
+}
+
+// A marketplace's catalog file and entries, or null when it cannot be read.
+function readCatalog(location) {
+  let path = join(location, ".claude-plugin", "marketplace.json");
   let root = location;
   if (location.endsWith(".json")) {
-    catalog = location;
+    path = location;
     root = dirname(location);
     if (basename(root) === ".claude-plugin") root = dirname(root);
   }
   let manifest;
   try {
-    manifest = JSON.parse(readFileSync(catalog, "utf8"));
+    manifest = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return null;
   }
-  const base = typeof manifest?.metadata?.pluginRoot === "string" ? resolve(root, manifest.metadata.pluginRoot) : root;
-  return (Array.isArray(manifest?.plugins) ? manifest.plugins : [])
-    .filter((plugin) => typeof plugin?.source === "string")
-    .map((plugin) => ({ name: plugin.name, dir: resolve(base, plugin.source) }));
+  const plugins = Array.isArray(manifest?.plugins) ? manifest.plugins : [];
+  return {
+    path,
+    entries: plugins.map((plugin) => ({ name: plugin?.name, ...entrySource(plugin?.source, root, manifest?.metadata?.pluginRoot) })),
+  };
 }
 
-// What still loads from `pluginPath`: marketplaces rooted inside it, and
-// catalog entries whose source resolves inside it (after symlinks). Local
-// marketplaces that exist but whose catalog cannot be read are reported as
-// unknown.
+// What deleting `pluginPath` would break: a marketplace whose location or
+// catalog file resolves through it, or a catalog entry whose source does.
+// Entries that cannot be decided statically, unreadable catalogs of local
+// marketplaces and unresolvable paths are reported as unknown.
 function sourceDependents(marketplaces, pluginPath) {
   const dependents = [];
   const unknown = [];
+  const copyId = entryId(pluginPath);
+  if (!copyId) return { dependents, unknown };
+  const check = (path, label) => {
+    const hit = resolvesThrough(path, copyId);
+    if (hit === null) unknown.push(`${label}（路径无法解析）`);
+    else if (hit) dependents.push(label);
+    return hit;
+  };
   for (const { name, location, local } of marketplaces) {
     if (!location) {
-      if (local) unknown.push(name);
+      if (local) unknown.push(`marketplace ${name}（记录中没有位置）`);
       continue;
     }
-    if (within(location, pluginPath)) {
-      dependents.push(`marketplace ${name}`);
-      continue;
-    }
+    if (check(location, `marketplace ${name}`) !== false) continue;
     // A marketplace whose directory is gone cannot resolve anything.
     if (!existsSync(location)) continue;
-    const sources = catalogSources(location);
-    if (!sources) {
-      if (local) unknown.push(name);
+    const catalog = readCatalog(location);
+    if (!catalog) {
+      if (local) unknown.push(`marketplace ${name}（清单无法读取）`);
       continue;
     }
-    for (const source of sources) {
-      if (within(source.dir, pluginPath)) dependents.push(`${source.name}@${name}`);
+    if (check(catalog.path, `marketplace ${name}`) !== false) continue;
+    for (const entry of catalog.entries) {
+      const label = `${entry.name}@${name}`;
+      if (entry.unknown) unknown.push(`${label}（${entry.unknown}）`);
+      else if (entry.path) check(entry.path, label);
     }
   }
   return { dependents, unknown };
@@ -466,7 +550,7 @@ export function unregisterFromClaude({ claude, pluginPath, log = console.log }) 
       );
     }
     if (unknown.length) {
-      return keep(`无法读取 marketplace ${unknown.join("、")} 的清单，无法确认它们是否使用 ${pluginPath}`, cliFix || "修复或移除这些 marketplace 后，");
+      return keep(`无法确认 ${unknown.join("、")}是否使用 ${pluginPath}`, cliFix || "如不再需要，先移除或修正这些插件条目或 marketplace，");
     }
     return { keepSource: false, reason: null };
   };

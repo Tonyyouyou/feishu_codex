@@ -169,6 +169,10 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 缺少: 手动刷新缓存命令/);
   writeFileSync(readme, readmeText.replace("在 `claude` 可用后重新运行 `uninstall.command`", "手动移除 marketplace"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: 无 CLI 卸载时重新运行/);
+  writeFileSync(readme, readmeText.replace("只有不带 `/` 的名字才解析到 `metadata.pluginRoot` 下", "插件源都解析到 `metadata.pluginRoot` 下"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: 卸载按 Claude 规则解析插件源/);
+  writeFileSync(readme, readmeText.replace("`command` 来源的插件要运行命令才知道目录，卸载不会运行它", "`command` 来源不影响删除"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: command 来源按无法确认处理/);
   writeFileSync(readme, `${readmeText}\n也可以运行 claude plugin marketplace remove feishu-local --scope user。\n`);
   assert.match(checkReadme(repo).join("\n"), /README 不应让用户手动移除 feishu-local marketplace/);
 

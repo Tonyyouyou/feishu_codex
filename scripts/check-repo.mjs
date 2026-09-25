@@ -131,6 +131,8 @@ const README_REQUIRED = [
   ["手动安装命令", /claude plugin install feishu-local@feishu-local --scope user/],
   ["手动刷新缓存命令", /claude plugin update feishu-local@feishu-local --scope user/],
   ["无 CLI 卸载时重新运行", /在 `claude` 可用后重新运行 `uninstall\.command`/],
+  ["卸载按 Claude 规则解析插件源", /只有不带 `\/` 的名字才解析到 `metadata\.pluginRoot` 下/],
+  ["command 来源按无法确认处理", /`command` 来源的插件要运行命令才知道目录，卸载不会运行它/],
   ["会话内手动命令", /\/plugin marketplace add /],
   ["重载方式", /\/reload-plugins/],
   ["Code 标签页需新开会话", /已经开着的 Code 标签页会话[^。\n]*\/reload-plugins`? 也不会切换/],
