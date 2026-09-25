@@ -42,7 +42,7 @@ zsh setup.command
   也可以在 Claude Code 会话中运行 `/plugin marketplace add <你的 HOME>/plugins/feishu-local` 与 `/plugin install feishu-local@feishu-local`。
 - 授权：在仓库目录运行 `zsh setup.command`；也可以在 Claude 中让 `feishu-local:lark-shared` 按分步登录流程完成授权。
 - 重载：Claude Code 直接从 `~/plugins/feishu-local` 加载插件。修改仓库内容后，重新运行 `install.command`（或 `update.command`）刷新安装副本，然后开启新会话或运行 `/reload-plugins`。
-- 卸载：`uninstall.command` 会同时移除 Codex 注册和本安装器注册的 Claude 插件与 marketplace，不影响其他 Claude 插件。
+- 卸载：`uninstall.command` 会同时移除 Codex 注册和本安装器注册的 Claude 插件与 marketplace，不影响其他 Claude 插件。如果 `feishu-local` marketplace 仍被其他项目范围的安装或其他插件使用，或者 Claude 状态无法确认，卸载会保留该 marketplace 和 `~/plugins/feishu-local`，并说明原因；处理完剩余注册后再次运行即可删除。
 - Python 依赖：`lark-doc` 的字数统计脚本需要 `python3`；`lark-sheets` 的 DataFrame helper（`scripts/sheets_df.py`）另需 pandas，属于可选依赖，未安装时使用纯 JSON 方式读写表格。
 - 重名 Skill：如果曾通过 `npx skills` 等方式把官方 lark Skills 全局安装到 `~/.claude/skills`，Claude 会同时看到 `lark-doc` 与 `feishu-local:lark-doc` 等同名 Skill，全局那份不带本插件的本地策略。建议移除全局副本，或明确使用 `feishu-local:` 前缀的 Skill。
 - 已验证版本：Claude Code 2.1.281（CLI），以及桌面应用内置的 Claude Code 2.1.280（Code 标签页使用的引擎）。

@@ -255,6 +255,8 @@ try {
     /Updated routing note for the refresh test\./,
   );
   assert.match(update.output, /当前为禁用状态，已保持不变/);
+  assert.match(update.output, /已注册（已禁用）/);
+  assert.match(update.output, /Claude Code: 已注册/);
   assert.equal(callsMatching(claudeCalls(cloneEnv), ["plugin", "enable"]).length, 0);
   const bustedManifest = JSON.parse(readFileSync(join(clone, "plugins", "feishu-local", ".codex-plugin", "plugin.json"), "utf8"));
   assert.match(bustedManifest.version, /^0\.1\.0\+codex\.local-/);
@@ -266,6 +268,137 @@ try {
   assert.equal(afterCloneRemoved.status, 0, afterCloneRemoved.output);
   assert.match(afterCloneRemoved.output, /\[OK\] 个人 marketplace 注册/);
   assert.match(afterCloneRemoved.output, new RegExp(`\\[OK\\] Claude Code marketplace: ${cloneInstalledCopy.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+
+  // Registration is judged by Claude's re-read state, not by the exit codes of
+  // the commands that were meant to change it.
+  const scenario = (name, { claude = true, extra = {} } = {}) => {
+    const dir = join(sandbox, name);
+    mkdirSync(dir, { recursive: true });
+    const scenarioHome = makeHome(join(dir, "home"));
+    const scenarioBin = claude ? binDir : makeBin(join(dir, "bin"), { claude: false });
+    const scenarioEnv = isolatedEnv({ home: scenarioHome, binDir: scenarioBin, sandbox: dir, extra });
+    return { env: scenarioEnv, installedCopy: join(scenarioHome, "plugins", "feishu-local") };
+  };
+  const editState = (stateEnv, edit) => {
+    const next = claudeState(stateEnv);
+    edit(next);
+    writeFileSync(stateEnv.FAKE_CLAUDE_STATE, JSON.stringify(next));
+  };
+  const userEntry = (value) => value.plugins.find((item) => item.id === CLAUDE_ID && item.scope === "user");
+  const assertClaudeNeedsAttention = (result, pattern) => {
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, pattern);
+    assert.match(result.output, /Codex: 已注册；Claude Code: 需按上方提示完成/);
+    assert.doesNotMatch(result.output, /\[OK\] Claude Code 插件 feishu-local@feishu-local 已注册/);
+  };
+
+  const registration = scenario("registration");
+  assert.equal(runManager(registration.env, "install").status, 0);
+  for (const [mode, key] of [["FAKE_CLAUDE_FAIL_ON", "enable"], ["FAKE_CLAUDE_NOOP", "enable"]]) {
+    editState(registration.env, (value) => {
+      userEntry(value).enabled = false;
+    });
+    const result = runManager({ ...registration.env, [mode]: key }, "install");
+    assertClaudeNeedsAttention(result, /未达到预期状态：插件未启用。\n手动处理：\n {2}claude plugin enable feishu-local@feishu-local --scope user/);
+    assert.equal(userEntry(claudeState(registration.env)).enabled, false);
+  }
+  editState(registration.env, (value) => {
+    userEntry(value).enabled = true;
+  });
+  for (const [command, mode] of [["install", "FAKE_CLAUDE_FAIL_ON"], ["install", "FAKE_CLAUDE_NOOP"], ["update", "FAKE_CLAUDE_FAIL_ON"]]) {
+    editState(registration.env, (value) => {
+      userEntry(value).version = "0.0.9";
+    });
+    const result = runManager({ ...registration.env, [mode]: "update" }, command);
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /记录的版本为 0\.0\.9，应为 0\.1\.0。\n手动处理：\n {2}claude plugin update feishu-local@feishu-local --scope user/);
+    assert.match(result.output, /Claude Code: 需按上方提示完成/);
+  }
+  editState(registration.env, (value) => {
+    userEntry(value).version = "0.1.0";
+    userEntry(value).errors = ["Marketplace feishu-local failed to load: cache-miss"];
+  });
+  assertClaudeNeedsAttention(runManager(registration.env, "install"), /加载错误: Marketplace feishu-local failed to load: cache-miss/);
+  assert.match(runManager(registration.env, "doctor").output, /\[WARN\] Claude Code 插件 feishu-local@feishu-local 加载错误/);
+
+  const silentInstall = scenario("silent-install", { extra: { FAKE_CLAUDE_NOOP: "install" } });
+  assertClaudeNeedsAttention(runManager(silentInstall.env, "install"), /user 范围没有 feishu-local@feishu-local。\n在终端运行：/);
+
+  // Uninstall deletes the installed copy only when Claude has no remaining use
+  // for it; the Codex cleanup always completes.
+  const assertKept = (result, uninstallEnv, installedCopy, pattern) => {
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, pattern);
+    assert.match(result.output, /\[WARN\] 已保留安装副本 /);
+    assert.equal(existsSync(join(installedCopy, ".claude-plugin", "plugin.json")), true, "installed copy must be kept");
+    assert.match(result.output, /Feishu Local 插件已从个人 marketplace 移除/);
+    const codexMarketplace = JSON.parse(readFileSync(join(uninstallEnv.HOME, ".agents", "plugins", "marketplace.json"), "utf8"));
+    assert.equal(codexMarketplace.plugins.some((item) => item.name === "feishu-local"), false);
+  };
+  const installedScenario = (name, options) => {
+    const created = scenario(name, options);
+    const installed = runManager(created.env, "install");
+    assert.equal(installed.status, 0, installed.output);
+    return created;
+  };
+
+  const projectScope = installedScenario("uninstall-project-scope");
+  editState(projectScope.env, (value) => {
+    value.plugins.push({ id: CLAUDE_ID, version: "0.1.0", scope: "project", enabled: true, projectPath: "/work/demo" });
+  });
+  let kept = runManager(projectScope.env, "uninstall");
+  assertKept(kept, projectScope.env, projectScope.installedCopy, /仍被 feishu-local@feishu-local（project: \/work\/demo）使用/);
+  state = claudeState(projectScope.env);
+  assert.deepEqual(state.plugins.map((item) => `${item.id}:${item.scope}`), [`${CLAUDE_ID}:project`]);
+  assert.deepEqual(state.marketplaces.map((item) => item.name), ["feishu-local"]);
+  assert.equal(callsMatching(claudeCalls(projectScope.env), ["plugin", "marketplace", "remove"]).length, 0);
+  editState(projectScope.env, (value) => {
+    value.plugins = [];
+  });
+  const rerun = runManager(projectScope.env, "uninstall");
+  assert.equal(rerun.status, 0, rerun.output);
+  assert.equal(existsSync(projectScope.installedCopy), false);
+  assert.deepEqual(claudeState(projectScope.env).marketplaces, []);
+
+  const sharedMarketplace = installedScenario("uninstall-shared-marketplace");
+  editState(sharedMarketplace.env, (value) => {
+    value.plugins.push({ id: "other-demo@feishu-local", version: "1.0.0", scope: "user", enabled: true });
+  });
+  kept = runManager(sharedMarketplace.env, "uninstall");
+  assertKept(kept, sharedMarketplace.env, sharedMarketplace.installedCopy, /仍被 other-demo@feishu-local（user）使用/);
+  assert.deepEqual(claudeState(sharedMarketplace.env).plugins.map((item) => item.id), ["other-demo@feishu-local"]);
+
+  const catalogEntry = installedScenario("uninstall-catalog-entry");
+  const catalogPath = join(catalogEntry.installedCopy, ".claude-plugin", "marketplace.json");
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+  catalog.plugins.push({ name: "extra-demo", source: "./extra-demo", description: "extra" });
+  writeFileSync(catalogPath, JSON.stringify(catalog));
+  assertKept(runManager(catalogEntry.env, "uninstall"), catalogEntry.env, catalogEntry.installedCopy, /清单中还列出了 extra-demo/);
+
+  for (const [name, extra, pattern] of [
+    ["uninstall-fails", { FAKE_CLAUDE_FAIL_ON: "uninstall" }, /claude plugin uninstall feishu-local@feishu-local --scope user 未成功/],
+    ["uninstall-state-unknown", { FAKE_CLAUDE_FAIL: "1" }, /无法读取 Claude Code 插件状态/],
+    ["uninstall-marketplace-kept", { FAKE_CLAUDE_NOOP: "marketplace-remove" }, /未能确认 marketplace feishu-local 已移除/],
+  ]) {
+    const failing = installedScenario(name);
+    assertKept(runManager({ ...failing.env, ...extra }, "uninstall"), failing.env, failing.installedCopy, pattern);
+  }
+
+  // Without the CLI, Claude's marketplace record decides; with no record at all
+  // (a Codex-only Mac) uninstall still removes the copy, as before.
+  const codexOnly = installedScenario("uninstall-codex-only", { claude: false });
+  const codexOnlyUninstall = runManager(codexOnly.env, "uninstall");
+  assert.equal(codexOnlyUninstall.status, 0, codexOnlyUninstall.output);
+  assert.equal(existsSync(codexOnly.installedCopy), false);
+  for (const [name, record, pattern] of [
+    ["uninstall-no-cli-recorded", (copy) => JSON.stringify({ "feishu-local": { source: { source: "directory", path: copy }, installLocation: copy } }), /Claude Code 仍记录着指向 /],
+    ["uninstall-no-cli-unreadable", () => "not-json", /无法读取 Claude Code 的 marketplace 记录/],
+  ]) {
+    const noCli = installedScenario(name, { claude: false });
+    mkdirSync(join(noCli.env.CLAUDE_CONFIG_DIR, "plugins"), { recursive: true });
+    writeFileSync(join(noCli.env.CLAUDE_CONFIG_DIR, "plugins", "known_marketplaces.json"), record(noCli.installedCopy));
+    assertKept(runManager(noCli.env, "uninstall"), noCli.env, noCli.installedCopy, pattern);
+  }
 
   // Wrapper wording lives in the local policy and safety reference.
   const references = join(PLUGIN_SOURCE, "skills", "feishu-office", "references");

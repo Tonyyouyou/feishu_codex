@@ -135,6 +135,73 @@ try {
   assert.equal(marketplaces.some((item) => item.name === "feishu-local"), false);
   assert.equal(plugins.some((item) => item.id === "other-demo@other-mkt"), true);
   assert.equal(marketplaces.some((item) => item.name === "other-mkt"), true);
+  assert.equal(existsSync(installedCopy), false, "a clean uninstall removes the installed copy");
+
+  // The scenarios below must keep what another consumer still loads.
+  let clones = 0;
+  const reinstall = () => {
+    clones += 1;
+    const fresh = copyRepository(join(sandbox, `feishu codex clone ${clones}`));
+    const result = manager(join(fresh, "plugins", "feishu-local", "scripts", "manager.mjs"), "install");
+    assert.equal(result.status, 0, result.output);
+  };
+  const claudeIn = (cwd, ...args) => {
+    const result = spawnSync(realClaude, args, { cwd, env, encoding: "utf8" });
+    return { ...result, output: `${result.stdout ?? ""}\n${result.stderr ?? ""}` };
+  };
+  const assertStillServes = (entry) => {
+    assert.equal(existsSync(join(installedCopy, ".claude-plugin", "plugin.json")), true, "installed copy must be kept");
+    assert.ok(entry, "the remaining installation must still be listed");
+    assert.equal(entry.enabled, true);
+    assert.deepEqual(entry.errors ?? [], [], JSON.stringify(entry));
+    const kept = listJson("plugin", "marketplace", "list").find((item) => item.name === "feishu-local");
+    assert.equal(canonical(kept.installLocation ?? kept.path), canonical(installedCopy));
+  };
+
+  // A project-scope install of Feishu Local keeps the marketplace and the copy.
+  reinstall();
+  const project = join(sandbox, "demo project");
+  mkdirSync(project, { recursive: true });
+  const projectInstall = claudeIn(project, "plugin", "install", ID, "--scope", "project");
+  assert.equal(projectInstall.status, 0, projectInstall.output);
+  const keptForProject = manager(installedManager, "uninstall");
+  assert.equal(keptForProject.status, 0, keptForProject.output);
+  assert.match(keptForProject.output, /仍被 feishu-local@feishu-local（project: /);
+  assert.equal(listJson("plugin", "list").some((item) => item.id === ID && item.scope === "user"), false);
+  // `enabled` is reported for the project of the current directory.
+  const inProject = claudeIn(project, "plugin", "list", "--json");
+  assert.equal(inProject.status, 0, inProject.output);
+  assertStillServes(JSON.parse(inProject.stdout).find((item) => item.id === ID && item.scope === "project"));
+  const details = claudeIn(project, "plugin", "details", ID);
+  assert.equal(details.status, 0, details.output);
+  assert.match(details.output, new RegExp(`Skills \\(6\\)\\s+${SKILLS.join(", ")}`));
+  // Once the project installation is gone, running uninstall again finishes the job.
+  assert.equal(claudeIn(project, "plugin", "uninstall", ID, "--scope", "project").status, 0);
+  const finished = manager(installedManager, "uninstall");
+  assert.equal(finished.status, 0, finished.output);
+  assert.equal(listJson("plugin", "marketplace", "list").some((item) => item.name === "feishu-local"), false);
+  assert.equal(existsSync(installedCopy), false);
+
+  // Another plugin served by the same marketplace keeps it, and stays enabled.
+  reinstall();
+  const extra = join(installedCopy, "extra-demo");
+  mkdirSync(join(extra, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(extra, "skills", "extra-hello"), { recursive: true });
+  writeFileSync(join(extra, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "extra-demo", version: "1.0.0", description: "unrelated", author: { name: "test" } }));
+  writeFileSync(join(extra, "skills", "extra-hello", "SKILL.md"), "---\nname: extra-hello\ndescription: unrelated test skill\n---\nhello\n");
+  const catalogPath = join(installedCopy, ".claude-plugin", "marketplace.json");
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+  catalog.plugins.push({ name: "extra-demo", source: "./extra-demo", description: "unrelated" });
+  writeFileSync(catalogPath, JSON.stringify(catalog));
+  assert.equal(claude("plugin", "install", "extra-demo@feishu-local", "--scope", "user").status, 0);
+  const keptForExtra = manager(installedManager, "uninstall");
+  assert.equal(keptForExtra.status, 0, keptForExtra.output);
+  assert.match(keptForExtra.output, /仍被 extra-demo@feishu-local（user）使用/);
+  plugins = listJson("plugin", "list");
+  assert.equal(plugins.some((item) => item.id === ID), false);
+  assertStillServes(plugins.find((item) => item.id === "extra-demo@feishu-local"));
+  assert.equal(existsSync(join(extra, "skills", "extra-hello", "SKILL.md")), true);
+  assert.equal(plugins.some((item) => item.id === "other-demo@other-mkt"), true);
 
   assert.deepEqual(realConfigSnapshot(), realBefore, "the real user's configuration must be untouched");
   console.log("claude CLI integration test passed");

@@ -596,8 +596,14 @@ function uninstall() {
   if (codex) {
     run(codex, ["plugin", "remove", `${PLUGIN_NAME}@${marketplaceName}`], { allowFailure: true });
   }
-  unregisterFromClaude({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH });
-  rmSync(TARGET_PLUGIN_PATH, { recursive: true, force: true });
+  // Claude loads the plugin in place from the installed copy, so the copy is
+  // deleted only when Claude is known to have no remaining use for it.
+  const claudeCleanup = unregisterFromClaude({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH });
+  if (claudeCleanup.keepSource) {
+    console.log(`[WARN] 已保留安装副本 ${TARGET_PLUGIN_PATH}。处理完上述 Claude Code 注册后重新运行 uninstall.command 即可删除。`);
+  } else {
+    rmSync(TARGET_PLUGIN_PATH, { recursive: true, force: true });
+  }
   console.log("Feishu Local 插件已从个人 marketplace 移除。");
   console.log("为避免影响其他飞书 Skills，lark-cli 和飞书授权未删除。需要退出本机授权时运行: lark-cli auth logout --json");
   console.log("如需撤销服务端授权，请在飞书授权管理页操作。重启 ChatGPT 或开启新的 Claude Code 会话后生效。");

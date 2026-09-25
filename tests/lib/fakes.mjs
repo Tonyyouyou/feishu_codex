@@ -54,7 +54,11 @@ exit 0
 }
 
 // A stateful stand-in for the `claude plugin` subcommands the installer uses.
-// State lives in FAKE_CLAUDE_STATE; FAKE_CLAUDE_FAIL=1 makes every call fail.
+// State lives in FAKE_CLAUDE_STATE. FAKE_CLAUDE_FAIL=1 makes every call fail.
+// FAKE_CLAUDE_FAIL_ON and FAKE_CLAUDE_NOOP take comma-separated subcommand
+// keys (install, uninstall, enable, update, list, marketplace-add,
+// marketplace-remove, marketplace-list): the first makes those calls exit 1,
+// the second makes them exit 0 without changing any state.
 export function writeFakeClaude(binDir) {
   writeExecutable(
     join(binDir, "claude"),
@@ -67,6 +71,15 @@ if (process.env.FAKE_CLAUDE_FAIL === "1") {
   console.error("simulated claude failure");
   process.exit(1);
 }
+const keyOf = (list) => new Set((list ?? "").split(",").filter(Boolean));
+const key = args[1] === "marketplace" ? "marketplace-" + args[2] : args[1];
+if (keyOf(process.env.FAKE_CLAUDE_FAIL_ON).has(key)) {
+  console.error("simulated " + key + " failure");
+  process.exit(1);
+}
+if (keyOf(process.env.FAKE_CLAUDE_NOOP).has(key)) process.exit(0);
+const scopeIndex = args.indexOf("--scope");
+const scope = scopeIndex >= 0 ? args[scopeIndex + 1] : "user";
 const statePath = process.env.FAKE_CLAUDE_STATE;
 const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { marketplaces: [], plugins: [] };
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
@@ -104,16 +117,16 @@ if (action === "marketplace") {
 }
 if (action === "list") done(0, JSON.stringify(state.plugins));
 const id = rest[0];
-const current = state.plugins.find((item) => item.id === id);
+const current = state.plugins.find((item) => item.id === id && item.scope === scope);
 if (action === "install") {
   const version = pluginVersion(id);
   if (!version) done(1);
-  if (!current) state.plugins.push({ id, version, scope: "user", enabled: true });
+  if (!current) state.plugins.push({ id, version, scope, enabled: true });
   save();
   done(0);
 }
 if (!current) done(1);
-if (action === "uninstall") state.plugins = state.plugins.filter((item) => item.id !== id);
+if (action === "uninstall") state.plugins = state.plugins.filter((item) => item !== current);
 else if (action === "enable") current.enabled = true;
 else if (action === "update") current.version = pluginVersion(id);
 else done(2);

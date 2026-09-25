@@ -117,8 +117,56 @@ function duplicateInstalls(plugins) {
   );
 }
 
-// mode "install" enables a disabled registration; mode "update" keeps it as the
-// user left it. Returns true when the plugin is registered from `pluginPath`.
+function pointsAt(entry, pluginPath) {
+  const location = marketplaceLocation(entry);
+  return Boolean(location) && canonical(location) === canonical(pluginPath);
+}
+
+function loadErrors(entry) {
+  const errors = Array.isArray(entry?.errors) ? entry.errors : [];
+  const details = Array.isArray(entry?.errorDetails) ? entry.errorDetails : [];
+  return errors.length ? errors.map(String) : details.map((detail) => JSON.stringify(detail));
+}
+
+function describeInstall(item) {
+  return `${item.id}（${item.scope ?? "unknown"}${item.projectPath ? `: ${item.projectPath}` : ""}）`;
+}
+
+// Re-reads Claude's state after registration and lists every way it differs
+// from what this run was meant to leave behind.
+function verifyRegistration({ claude, pluginPath, expectEnabled, version }) {
+  const marketplaces = listClaude(claude, ["plugin", "marketplace", "list", "--json"]);
+  const plugins = listClaude(claude, ["plugin", "list", "--json"]);
+  if (!marketplaces || !plugins) return { entry: null, plugins: [], problems: [{ text: "无法重新读取 Claude Code 插件状态" }] };
+  const problems = [];
+  const marketplace = marketplaces.find((item) => item?.name === CLAUDE_MARKETPLACE_NAME);
+  if (!marketplace || !pointsAt(marketplace, pluginPath)) {
+    problems.push({ text: `marketplace ${CLAUDE_MARKETPLACE_NAME} 未指向安装副本 ${pluginPath}` });
+  }
+  const entry = plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user");
+  if (!entry) {
+    problems.push({ text: `user 范围没有 ${CLAUDE_PLUGIN_ID}` });
+    return { entry, plugins, problems };
+  }
+  if (entry.enabled !== expectEnabled) {
+    problems.push(
+      expectEnabled
+        ? { text: "插件未启用", command: `claude plugin enable ${CLAUDE_PLUGIN_ID} --scope user` }
+        : { text: "插件的禁用状态被改变", command: `claude plugin disable ${CLAUDE_PLUGIN_ID} --scope user` },
+    );
+  }
+  if (version && entry.version !== version) {
+    problems.push({ text: `记录的版本为 ${entry.version ?? "未知"}，应为 ${version}`, command: `claude plugin update ${CLAUDE_PLUGIN_ID} --scope user` });
+  }
+  const errors = loadErrors(entry);
+  if (errors.length) problems.push({ text: `加载错误: ${errors.join("; ")}` });
+  return { entry, plugins, problems };
+}
+
+// mode "install" must leave the plugin enabled; mode "update" keeps the enabled
+// state the user chose. Returns true only when Claude's re-read state matches
+// that target: marketplace at `pluginPath`, the exact user-scope ID, the
+// manifest version, the expected enabled state and no load errors.
 export function registerWithClaude({ claude, pluginPath, mode = "install", log = console.log }) {
   if (!claude) {
     log(`[WARN] 未找到 claude CLI，未注册 Claude Code 插件。\n${manualInstallHint(pluginPath)}`);
@@ -154,82 +202,130 @@ export function registerWithClaude({ claude, pluginPath, mode = "install", log =
     return false;
   }
   const current = plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user");
+  const version = readManifestVersion(pluginPath);
+  const expectEnabled = mode === "install" || !current || current.enabled !== false;
   if (!current) {
     const installed = runClaude(claude, ["plugin", "install", CLAUDE_PLUGIN_ID, "--scope", "user"]);
-    if (!installed.ok) {
-      log(`[WARN] claude plugin install 未成功。\n${manualInstallHint(pluginPath)}`);
-      return false;
-    }
+    if (!installed.ok) log("[WARN] claude plugin install 未成功。");
   } else {
     if (current.enabled === false) {
       if (mode === "install") {
         const enabled = runClaude(claude, ["plugin", "enable", CLAUDE_PLUGIN_ID, "--scope", "user"]);
-        if (!enabled.ok) log(`[WARN] 无法启用 ${CLAUDE_PLUGIN_ID}，请运行: claude plugin enable ${CLAUDE_PLUGIN_ID} --scope user`);
+        if (!enabled.ok) log(`[WARN] claude plugin enable ${CLAUDE_PLUGIN_ID} 未成功。`);
       } else {
         log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 当前为禁用状态，已保持不变。`);
       }
     }
-    const version = readManifestVersion(pluginPath);
     if (version && current.version !== version) {
       const updated = runClaude(claude, ["plugin", "update", CLAUDE_PLUGIN_ID, "--scope", "user"]);
-      if (!updated.ok) log(`[WARN] 未能刷新 Claude Code 记录的插件版本，请运行: claude plugin update ${CLAUDE_PLUGIN_ID} --scope user`);
+      if (!updated.ok) log(`[WARN] claude plugin update ${CLAUDE_PLUGIN_ID} 未成功。`);
     }
   }
 
-  const after = listClaude(claude, ["plugin", "list", "--json"]);
-  const registered = after?.find((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user");
-  if (!registered) {
-    log(`[WARN] 未能确认 Claude Code 插件注册结果。\n${manualInstallHint(pluginPath)}`);
+  const { entry, plugins: after, problems } = verifyRegistration({ claude, pluginPath, expectEnabled, version });
+  if (problems.length) {
+    const commands = problems.filter((problem) => problem.command).map((problem) => `  ${problem.command}`);
+    const hint = entry && commands.length === problems.length ? `手动处理：\n${commands.join("\n")}` : manualInstallHint(pluginPath);
+    log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 未达到预期状态：${problems.map((problem) => problem.text).join("；")}。\n${hint}`);
     return false;
   }
   for (const duplicate of duplicateInstalls(after)) {
     log(`[WARN] Claude Code 中还启用了 ${duplicate.id}，会与 ${CLAUDE_PLUGIN_ID} 提供重复的 Skills。可运行: claude plugin disable ${duplicate.id}`);
   }
-  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${registered.enabled === false ? "已禁用" : "已启用"}），从 ${pluginPath} 加载；新会话或 /reload-plugins 后生效。`);
+  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${entry.enabled ? "已启用" : "已禁用"}），从 ${pluginPath} 加载；新会话或 /reload-plugins 后生效。`);
   return true;
 }
 
-// Removes only what the installer owns: the user-scope plugin and the
-// marketplace whose source is the installed copy.
+// Without the CLI, Claude's own marketplace record is the only evidence of
+// whether Claude still loads from `pluginPath`. A missing file means Claude
+// never registered a marketplace; an unreadable one means the state is unknown.
+function claudeRecordsPath(pluginPath) {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const record = join(configDir, "plugins", "known_marketplaces.json");
+  if (!existsSync(record)) return false;
+  try {
+    const known = JSON.parse(readFileSync(record, "utf8"));
+    return Object.values(known ?? {}).some((entry) =>
+      [entry?.installLocation, entry?.source?.path].some((location) => typeof location === "string" && canonical(location) === canonical(pluginPath)),
+    );
+  } catch {
+    return null;
+  }
+}
+
+// Other plugins listed in the marketplace catalog inside `pluginPath`. Null
+// when the catalog exists but cannot be read.
+function otherCatalogPlugins(pluginPath) {
+  const catalog = join(pluginPath, ".claude-plugin", "marketplace.json");
+  if (!existsSync(catalog)) return [];
+  try {
+    const manifest = JSON.parse(readFileSync(catalog, "utf8"));
+    return (manifest.plugins ?? []).map((item) => item?.name).filter((name) => name !== CLAUDE_PLUGIN_NAME);
+  } catch {
+    return null;
+  }
+}
+
+// Removes only what the installer owns: the user-scope plugin, then the
+// marketplace whose source is the installed copy once nothing else uses it.
+// Returns { keepSource, reason }: keepSource is false only when Claude is known
+// to load nothing from `pluginPath`, so the caller may delete the directory.
 export function unregisterFromClaude({ claude, pluginPath, log = console.log }) {
+  const keep = (reason, hint = manualUninstallHint()) => {
+    log(`[WARN] ${reason}。\n${hint}`);
+    return { keepSource: true, reason };
+  };
   if (!claude) {
-    log(`未找到 claude CLI，跳过 Claude Code 清理。若曾在 Claude Code 中安装本插件：\n${manualUninstallHint()}`);
-    return false;
+    const recorded = claudeRecordsPath(pluginPath);
+    if (recorded === false) return { keepSource: false, reason: null };
+    return keep(recorded ? `未找到 claude CLI，Claude Code 仍记录着指向 ${pluginPath} 的 marketplace` : "未找到 claude CLI，且无法读取 Claude Code 的 marketplace 记录");
   }
   const marketplaces = listClaude(claude, ["plugin", "marketplace", "list", "--json"]);
   const plugins = listClaude(claude, ["plugin", "list", "--json"]);
-  if (!marketplaces || !plugins) {
-    log(`[WARN] 无法读取 Claude Code 插件状态，未修改 Claude 配置。\n${manualUninstallHint()}`);
-    return false;
-  }
+  if (!marketplaces || !plugins) return keep("无法读取 Claude Code 插件状态，未修改 Claude 配置");
+
+  const foreign = marketplaces.filter((item) => item?.name !== CLAUDE_MARKETPLACE_NAME && pointsAt(item, pluginPath));
+  if (foreign.length) return keep(`Claude Code marketplace ${foreign.map((item) => item.name).join("、")} 也以 ${pluginPath} 为源`);
   const marketplace = marketplaces.find((item) => item?.name === CLAUDE_MARKETPLACE_NAME);
-  const location = marketplaceLocation(marketplace);
-  if (!marketplace) return true;
-  if (!location || canonical(location) !== canonical(pluginPath)) {
-    log(`Claude Code marketplace ${CLAUDE_MARKETPLACE_NAME} 指向 ${location ?? "未知位置"}，不是本安装副本，保持不变。`);
-    return true;
+  if (!marketplace) return { keepSource: false, reason: null };
+  if (!pointsAt(marketplace, pluginPath)) {
+    log(`Claude Code marketplace ${CLAUDE_MARKETPLACE_NAME} 指向 ${marketplaceLocation(marketplace) ?? "未知位置"}，不是本安装副本，保持不变。`);
+    return { keepSource: false, reason: null };
   }
 
-  let clean = true;
   if (plugins.some((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user")) {
     const removed = runClaude(claude, ["plugin", "uninstall", CLAUDE_PLUGIN_ID, "--scope", "user"]);
-    if (!removed.ok) clean = false;
+    if (!removed.ok) return keep(`claude plugin uninstall ${CLAUDE_PLUGIN_ID} --scope user 未成功`);
+    log(`已从 Claude Code 移除 user 范围的 ${CLAUDE_PLUGIN_ID}。`);
   }
-  const otherScopes = plugins.filter((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope !== "user");
-  if (otherScopes.length) {
-    log(`[WARN] ${CLAUDE_PLUGIN_ID} 还安装在 ${otherScopes.map((item) => item.scope).join("、")} 范围，保留 marketplace ${CLAUDE_MARKETPLACE_NAME}。`);
-    return false;
+
+  // `marketplace remove` uninstalls every plugin of the marketplace in every
+  // scope, so it runs only when nothing else still depends on it.
+  const remaining = listClaude(claude, ["plugin", "list", "--json"]);
+  if (!remaining) return keep("移除后无法重新读取 Claude Code 插件列表");
+  const consumers = remaining.filter((item) => typeof item?.id === "string" && item.id.endsWith(`@${CLAUDE_MARKETPLACE_NAME}`));
+  if (consumers.length) {
+    return keep(
+      `marketplace ${CLAUDE_MARKETPLACE_NAME} 仍被 ${consumers.map(describeInstall).join("、")}使用，保留该 marketplace 与 ${pluginPath}`,
+      `如不再需要，先在对应项目中卸载这些插件（例如 claude plugin uninstall <插件> --scope project），再重新运行 uninstall.command。`,
+    );
   }
-  if (clean) {
-    const removedMarketplace = runClaude(claude, ["plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME, "--scope", "user"]);
-    if (!removedMarketplace.ok) clean = false;
+  const catalogOthers = otherCatalogPlugins(pluginPath);
+  if (catalogOthers === null) return keep(`无法读取 ${pluginPath} 中的 marketplace 清单，保留该 marketplace 与目录`);
+  if (catalogOthers.length) {
+    return keep(
+      `marketplace ${CLAUDE_MARKETPLACE_NAME} 的清单中还列出了 ${catalogOthers.join("、")}，保留该 marketplace 与 ${pluginPath}`,
+      "如不再需要，先移走这些插件条目，再重新运行 uninstall.command。",
+    );
   }
-  if (!clean) {
-    log(`[WARN] Claude Code 清理未完成。\n${manualUninstallHint()}`);
-    return false;
+
+  const removedMarketplace = runClaude(claude, ["plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME, "--scope", "user"]);
+  const afterRemoval = listClaude(claude, ["plugin", "marketplace", "list", "--json"]);
+  if (!removedMarketplace.ok || !afterRemoval || afterRemoval.some((item) => pointsAt(item, pluginPath))) {
+    return keep(`未能确认 marketplace ${CLAUDE_MARKETPLACE_NAME} 已移除`);
   }
   log(`已从 Claude Code 移除 ${CLAUDE_PLUGIN_ID} 及其 marketplace。`);
-  return true;
+  return { keepSource: false, reason: null };
 }
 
 // Read-only status for `doctor`. Never fails the diagnosis.
@@ -250,8 +346,11 @@ export function reportClaudeStatus({ claude, pluginPath, log = console.log }) {
   else if (location && canonical(location) === canonical(pluginPath)) log(`[OK] Claude Code marketplace: ${location}`);
   else log(`[WARN] Claude Code marketplace 指向 ${location ?? "未知位置"}，不是安装副本 ${pluginPath}`);
 
-  const entry = plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID);
+  const entry =
+    plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user") ?? plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID);
+  const errors = loadErrors(entry);
   if (!entry) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 未安装`);
+  else if (errors.length) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 加载错误: ${errors.join("; ")}`);
   else if (entry.enabled === false) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已禁用`);
   else log(`[OK] Claude Code 插件: ${CLAUDE_PLUGIN_ID} (${entry.scope ?? "unknown"})`);
   for (const duplicate of duplicateInstalls(plugins)) {
