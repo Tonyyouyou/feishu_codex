@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROOT, copyRepository } from "./lib/fakes.mjs";
 import { checkLinksInBothLayouts, checkReadme, checkRepo, checkRepoManifests } from "../scripts/check-repo.mjs";
-import { checkSkill, checkWrapperText } from "../plugins/feishu-local/scripts/checks.mjs";
+import { checkClaudeManifest, checkSkill, checkWrapperText } from "../plugins/feishu-local/scripts/checks.mjs";
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -52,6 +52,26 @@ try {
     manifest.version = "0.1.0+codex.local-20990101-000000";
   });
   assert.deepEqual(checkRepoManifests(repo), [], "only build metadata differs");
+
+  // The installer's content stamp is allowed only in the installed copy.
+  repo = freshRepo();
+  editJson(claudeManifest(repo), (manifest) => {
+    manifest.version = "0.1.0+claude.0123456789ab";
+  });
+  assert.match(checkRepoManifests(repo).join("\n"), /version 应为不含构建元数据的 semver/);
+  const stampedPlugin = join(repo, "plugins", "feishu-local");
+  const codexValue = readJson(codexManifest(repo));
+  assert.deepEqual(checkClaudeManifest(stampedPlugin, codexValue, { allowStamp: true }), []);
+  for (const version of ["0.1.0+codex.local-20990101-000000", "0.1.0+claude.XYZ", "0.1.0+claude.0123456789abc"]) {
+    editJson(claudeManifest(repo), (manifest) => {
+      manifest.version = version;
+    });
+    assert.match(checkClaudeManifest(stampedPlugin, codexValue, { allowStamp: true }).join("\n"), /构建元数据只能是 \+claude\.<12 位内容哈希>/, version);
+  }
+  editJson(claudeManifest(repo), (manifest) => {
+    manifest.version = "0.2.0+claude.0123456789ab";
+  });
+  assert.match(checkClaudeManifest(stampedPlugin, codexValue, { allowStamp: true }).join("\n"), /Claude 清单版本 0\.2\.0 与 Codex 清单基础版本 0\.1\.0 不一致/);
 
   repo = freshRepo();
   editJson(claudeManifest(repo), (manifest) => {
@@ -139,6 +159,10 @@ try {
   assert.match(checkReadme(repo).join("\n"), /README 不应把 update\.command 描述为仅刷新 Claude 插件/);
   writeFileSync(readme, readmeText.replace(/^## Claude Code$/m, "## Other"));
   assert.match(checkReadme(repo).join("\n"), /README 缺少: Claude Code 章节/);
+  writeFileSync(readme, `${readmeText}\nClaude Code 直接从 \`~/plugins/feishu-local\` 加载插件。\n`);
+  assert.match(checkReadme(repo).join("\n"), /README 不应声称 Claude Code 直接从安装副本加载/);
+  writeFileSync(readme, readmeText.replaceAll("+claude.<内容哈希>", "+claude"));
+  assert.match(checkReadme(repo).join("\n"), /README 缺少: Claude 缓存与内容哈希版本/);
 
   console.log("repository check tests passed");
 } finally {

@@ -10,6 +10,9 @@ export const SKILL_DESCRIPTION_LIMIT = 1024;
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const RESERVED_NAME_WORDS = ["anthropic", "claude"];
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+// Build metadata the installer adds to the installed copy's Claude manifest.
+export const CLAUDE_STAMP_PREFIX = "claude.";
+const CLAUDE_STAMP_RE = /^claude\.[0-9a-f]{12}$/;
 
 export function baseVersion(version) {
   return String(version ?? "").split("+")[0];
@@ -111,18 +114,24 @@ export function checkSkills(skillsRoot, skillNames) {
 }
 
 // The Claude manifest mirrors the Codex manifest's identity; the Codex version
-// may carry `+codex.local-*` build metadata that Claude must not see.
-export function checkClaudeManifest(pluginPath, codexManifest) {
+// may carry `+codex.local-*` build metadata that Claude must not see. Only the
+// installed copy (`allowStamp`) may carry the installer's `+claude.<hash>`.
+export function checkClaudeManifest(pluginPath, codexManifest, { allowStamp = false } = {}) {
   const errors = [];
   const manifest = readJsonSafe(join(pluginPath, ".claude-plugin", "plugin.json"), errors, ".claude-plugin/plugin.json");
   if (!manifest) return errors;
   if (manifest.name !== PLUGIN_NAME) errors.push(`.claude-plugin/plugin.json 的 name 应为 ${PLUGIN_NAME}`);
   if (codexManifest && manifest.name !== codexManifest.name) errors.push("Claude 与 Codex 清单的 name 不一致");
-  if (!SEMVER_RE.test(manifest.version ?? "") || String(manifest.version).includes("+")) {
-    errors.push(".claude-plugin/plugin.json 的 version 应为不含构建元数据的 semver");
+  const build = String(manifest.version ?? "").split("+").slice(1).join("+");
+  if (!SEMVER_RE.test(manifest.version ?? "") || (build && !(allowStamp && CLAUDE_STAMP_RE.test(build)))) {
+    errors.push(
+      allowStamp
+        ? ".claude-plugin/plugin.json 的 version 应为 semver，构建元数据只能是 +claude.<12 位内容哈希>"
+        : ".claude-plugin/plugin.json 的 version 应为不含构建元数据的 semver",
+    );
   }
-  if (codexManifest && manifest.version !== baseVersion(codexManifest.version)) {
-    errors.push(`Claude 清单版本 ${manifest.version} 与 Codex 清单基础版本 ${baseVersion(codexManifest.version)} 不一致`);
+  if (codexManifest && baseVersion(manifest.version) !== baseVersion(codexManifest.version)) {
+    errors.push(`Claude 清单版本 ${baseVersion(manifest.version)} 与 Codex 清单基础版本 ${baseVersion(codexManifest.version)} 不一致`);
   }
   if (!manifest.description) errors.push(".claude-plugin/plugin.json 缺少 description");
   if (!manifest.author?.name) errors.push(".claude-plugin/plugin.json 缺少 author.name");

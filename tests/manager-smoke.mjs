@@ -56,7 +56,15 @@ function callsMatching(calls, prefix) {
   return calls.filter((args) => prefix.every((part, index) => args[index] === part));
 }
 
+const STAMP_RE = /^0\.1\.0\+claude\.[0-9a-f]{12}$/;
+
+function claudeVersionAt(pluginDir) {
+  return JSON.parse(readFileSync(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8")).version;
+}
+
 const realBefore = realConfigSnapshot();
+const repoManifests = [".claude-plugin", ".codex-plugin"].map((dir) => join(PLUGIN_SOURCE, dir, "plugin.json"));
+const repoManifestsBefore = repoManifests.map((path) => readFileSync(path, "utf8"));
 const sandbox = mkdtempSync(join(tmpdir(), "feishu-local-manager-test-"));
 try {
   const binDir = makeBin(join(sandbox, "bin"));
@@ -111,12 +119,23 @@ try {
   let state = claudeState(env);
   assert.deepEqual(state.marketplaces.map((item) => item.name), ["other-mkt", "feishu-local"]);
 
-  // A second install is idempotent on both hosts.
+  // Claude sessions load a per-version cache copy, so the installed copy's
+  // Claude manifest carries a content stamp; the source stays unstamped.
+  const stamp = claudeVersionAt(installedCopy);
+  assert.match(stamp, STAMP_RE);
+  assert.equal(claudeVersionAt(PLUGIN_SOURCE), "0.1.0");
+  const installedEntry = state.plugins.find((item) => item.id === CLAUDE_ID);
+  assert.equal(installedEntry.version, stamp);
+  assert.equal(claudeVersionAt(installedEntry.installPath), stamp);
+
+  // A second install is idempotent on both hosts: same content, same stamp, no refresh.
   const reinstall = runManager(env, "install");
   assert.equal(reinstall.status, 0, reinstall.output);
   calls = claudeCalls(env);
   assert.equal(callsMatching(calls, ["plugin", "marketplace", "add"]).length, 1);
   assert.equal(callsMatching(calls, ["plugin", "install"]).length, 1);
+  assert.equal(callsMatching(calls, ["plugin", "update"]).length, 0);
+  assert.equal(claudeVersionAt(installedCopy), stamp);
   state = claudeState(env);
   assert.equal(state.marketplaces.filter((item) => item.name === "feishu-local").length, 1);
   assert.equal(state.plugins.filter((item) => item.id === CLAUDE_ID).length, 1);
@@ -139,6 +158,10 @@ try {
 
   const installedValidate = runManager(env, "validate", join(installedCopy, "scripts", "manager.mjs"));
   assert.equal(installedValidate.status, 0, installedValidate.output);
+  const installedInstall = runManager(env, "install", join(installedCopy, "scripts", "manager.mjs"));
+  assert.equal(installedInstall.status, 0, installedInstall.output);
+  assert.equal(claudeVersionAt(installedCopy), stamp, "re-stamping in place must not change the version");
+  assert.equal(callsMatching(claudeCalls(env), ["plugin", "update"]).length, 0);
 
   // uninstall removes only the installer-owned Claude registration.
   const uninstall = runManager(env, "uninstall");
@@ -248,10 +271,22 @@ try {
   const disabledState = claudeState(cloneEnv);
   disabledState.plugins.find((item) => item.id === CLAUDE_ID).enabled = false;
   writeFileSync(cloneEnv.FAKE_CLAUDE_STATE, JSON.stringify(disabledState));
+  const stampBeforeEdit = claudeVersionAt(cloneInstalledCopy);
   const update = runManager(cloneEnv, "update", cloneManager);
   assert.equal(update.status, 0, update.output);
   assert.match(
     readFileSync(join(cloneInstalledCopy, "skills", "feishu-office", "references", "routing.md"), "utf8"),
+    /Updated routing note for the refresh test\./,
+  );
+  // Changed content gets a new stamp, and Claude's cache copy is refreshed.
+  const stampAfterEdit = claudeVersionAt(cloneInstalledCopy);
+  assert.match(stampAfterEdit, STAMP_RE);
+  assert.notEqual(stampAfterEdit, stampBeforeEdit);
+  assert.deepEqual(callsMatching(claudeCalls(cloneEnv), ["plugin", "update"]), [["plugin", "update", CLAUDE_ID, "--scope", "user"]]);
+  const refreshed = claudeState(cloneEnv).plugins.find((item) => item.id === CLAUDE_ID);
+  assert.equal(refreshed.version, stampAfterEdit);
+  assert.match(
+    readFileSync(join(refreshed.installPath, "skills", "feishu-office", "references", "routing.md"), "utf8"),
     /Updated routing note for the refresh test\./,
   );
   assert.match(update.output, /当前为禁用状态，已保持不变/);
@@ -292,37 +327,73 @@ try {
     assert.doesNotMatch(result.output, /\[OK\] Claude Code 插件 feishu-local@feishu-local 已注册/);
   };
 
+  // `update` rewrites the Codex manifest of the copy it runs from, so this
+  // scenario runs from a clone, never from the repository.
   const registration = scenario("registration");
-  assert.equal(runManager(registration.env, "install").status, 0);
+  const registrationManager = join(copyRepository(join(sandbox, "registration", "clone")), "plugins", "feishu-local", "scripts", "manager.mjs");
+  assert.equal(runManager(registration.env, "install", registrationManager).status, 0);
   for (const [mode, key] of [["FAKE_CLAUDE_FAIL_ON", "enable"], ["FAKE_CLAUDE_NOOP", "enable"]]) {
     editState(registration.env, (value) => {
       userEntry(value).enabled = false;
     });
-    const result = runManager({ ...registration.env, [mode]: key }, "install");
+    const result = runManager({ ...registration.env, [mode]: key }, "install", registrationManager);
     assertClaudeNeedsAttention(result, /未达到预期状态：插件未启用。\n手动处理：\n {2}claude plugin enable feishu-local@feishu-local --scope user/);
     assert.equal(userEntry(claudeState(registration.env)).enabled, false);
   }
   editState(registration.env, (value) => {
     userEntry(value).enabled = true;
   });
+  const registrationStamp = claudeVersionAt(registration.installedCopy);
   for (const [command, mode] of [["install", "FAKE_CLAUDE_FAIL_ON"], ["install", "FAKE_CLAUDE_NOOP"], ["update", "FAKE_CLAUDE_FAIL_ON"]]) {
     editState(registration.env, (value) => {
       userEntry(value).version = "0.0.9";
     });
-    const result = runManager({ ...registration.env, [mode]: "update" }, command);
+    const result = runManager({ ...registration.env, [mode]: "update" }, command, registrationManager);
     assert.equal(result.status, 0, result.output);
-    assert.match(result.output, /记录的版本为 0\.0\.9，应为 0\.1\.0。\n手动处理：\n {2}claude plugin update feishu-local@feishu-local --scope user/);
+    assert.match(result.output, /记录的版本为 0\.0\.9，应为 0\.1\.0\+claude\.[0-9a-f]{12}。\n手动处理：\n {2}claude plugin update feishu-local@feishu-local --scope user/);
     assert.match(result.output, /Claude Code: 需按上方提示完成/);
   }
+  // A record from before content stamps (plain 0.1.0) is reported by doctor.
   editState(registration.env, (value) => {
     userEntry(value).version = "0.1.0";
+  });
+  assert.match(
+    runManager(registration.env, "doctor", registrationManager).output,
+    /\[WARN\] Claude Code 会话仍在使用旧内容：Claude 记录的版本为 0\.1\.0，安装副本为 0\.1\.0\+claude\.[0-9a-f]{12}。运行 install\.command，或: claude plugin update feishu-local@feishu-local --scope user/,
+  );
+  editState(registration.env, (value) => {
+    userEntry(value).version = registrationStamp;
     userEntry(value).errors = ["Marketplace feishu-local failed to load: cache-miss"];
   });
-  assertClaudeNeedsAttention(runManager(registration.env, "install"), /加载错误: Marketplace feishu-local failed to load: cache-miss/);
-  assert.match(runManager(registration.env, "doctor").output, /\[WARN\] Claude Code 插件 feishu-local@feishu-local 加载错误/);
+  assertClaudeNeedsAttention(runManager(registration.env, "install", registrationManager), /加载错误: Marketplace feishu-local failed to load: cache-miss/);
+  assert.match(runManager(registration.env, "doctor", registrationManager).output, /\[WARN\] Claude Code 插件 feishu-local@feishu-local 加载错误/);
 
   const silentInstall = scenario("silent-install", { extra: { FAKE_CLAUDE_NOOP: "install" } });
   assertClaudeNeedsAttention(runManager(silentInstall.env, "install"), /user 范围没有 feishu-local@feishu-local。\n在终端运行：/);
+
+  // The record can name the new version while the copy Claude loads is older.
+  const staleCache = scenario("stale-cache");
+  const staleClone = copyRepository(join(sandbox, "stale-cache", "clone"));
+  const staleManager = join(staleClone, "plugins", "feishu-local", "scripts", "manager.mjs");
+  assert.equal(runManager(staleCache.env, "install", staleManager).status, 0);
+  appendFileSync(join(staleClone, "plugins", "feishu-local", "skills", "feishu-office", "references", "routing.md"), "\nStale cache probe.\n");
+  const staleResult = runManager({ ...staleCache.env, FAKE_CLAUDE_KEEP_CACHE: "1" }, "install", staleManager);
+  assertClaudeNeedsAttention(
+    staleResult,
+    /Claude 缓存副本 .+ 的版本为 0\.1\.0\+claude\.[0-9a-f]{12}，应为 0\.1\.0\+claude\.[0-9a-f]{12}。\n手动处理：\n {2}claude plugin update feishu-local@feishu-local --scope user/,
+  );
+  assert.match(runManager(staleCache.env, "doctor", staleManager).output, /\[WARN\] Claude Code 会话仍在使用旧内容：Claude 缓存副本 /);
+
+  // Installs in other scopes keep their cached version; install says how to update them.
+  const otherScope = scenario("other-scope");
+  assert.equal(runManager(otherScope.env, "install").status, 0);
+  editState(otherScope.env, (value) => {
+    value.plugins.push({ id: CLAUDE_ID, version: "0.1.0", scope: "project", enabled: true, projectPath: "/work/demo" });
+  });
+  const otherScopeResult = runManager(otherScope.env, "install");
+  assert.equal(otherScopeResult.status, 0, otherScopeResult.output);
+  assert.match(otherScopeResult.output, /\[WARN\] feishu-local@feishu-local（project: \/work\/demo）仍使用版本 0\.1\.0。在 \/work\/demo 中运行: claude plugin update feishu-local@feishu-local --scope project/);
+  assert.match(otherScopeResult.output, /Codex: 已注册；Claude Code: 已注册/);
 
   // Uninstall deletes the installed copy only when Claude has no remaining use
   // for it; the Codex cleanup always completes.
@@ -418,6 +489,7 @@ try {
   assert.equal(readFileSync(brokenMarketplace, "utf8"), "not-json\n");
 
   assert.deepEqual(realConfigSnapshot(), realBefore, "tests must not touch the real user's Claude, Codex or plugin directories");
+  assert.deepEqual(repoManifests.map((path) => readFileSync(path, "utf8")), repoManifestsBefore, "tests must not stamp the repository's manifests");
   console.log("manager smoke test passed");
 } finally {
   rmSync(sandbox, { recursive: true, force: true });

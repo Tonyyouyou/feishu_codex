@@ -58,12 +58,16 @@ exit 0
 // FAKE_CLAUDE_FAIL_ON and FAKE_CLAUDE_NOOP take comma-separated subcommand
 // keys (install, uninstall, enable, update, list, marketplace-add,
 // marketplace-remove, marketplace-list): the first makes those calls exit 1,
-// the second makes them exit 0 without changing any state.
+// the second makes them exit 0 without changing any state. Like the real CLI,
+// install and update copy the plugin into CLAUDE_CONFIG_DIR/plugins/cache, one
+// directory per version, and update does nothing when the version is
+// unchanged. FAKE_CLAUDE_KEEP_CACHE=1 makes update record the new version
+// without refreshing that copy.
 export function writeFakeClaude(binDir) {
   writeExecutable(
     join(binDir, "claude"),
     `#!${process.execPath}
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, cpSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { join, resolve } = require("node:path");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(args) + "\\n");
@@ -84,14 +88,21 @@ const statePath = process.env.FAKE_CLAUDE_STATE;
 const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { marketplaces: [], plugins: [] };
 const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
 const done = (code, out) => { if (out !== undefined) console.log(out); process.exit(code); };
-function pluginVersion(id) {
+function pluginSource(id) {
   const [name, marketplaceName] = id.split("@");
   const marketplace = state.marketplaces.find((item) => item.name === marketplaceName);
   if (!marketplace) return null;
   const manifest = JSON.parse(readFileSync(join(marketplace.path, ".claude-plugin", "marketplace.json"), "utf8"));
   const entry = manifest.plugins.find((item) => item.name === name);
   if (!entry) return null;
-  return JSON.parse(readFileSync(join(marketplace.path, entry.source, ".claude-plugin", "plugin.json"), "utf8")).version;
+  const dir = join(marketplace.path, entry.source);
+  const version = JSON.parse(readFileSync(join(dir, ".claude-plugin", "plugin.json"), "utf8")).version;
+  return { dir, version, name, marketplaceName };
+}
+function cacheCopy(source) {
+  const installPath = join(process.env.CLAUDE_CONFIG_DIR, "plugins", "cache", source.marketplaceName, source.name, source.version.split("+").join("-"));
+  cpSync(source.dir, installPath, { recursive: true, force: true });
+  return installPath;
 }
 const [group, action, ...rest] = args;
 if (group !== "plugin") done(2);
@@ -119,17 +130,23 @@ if (action === "list") done(0, JSON.stringify(state.plugins));
 const id = rest[0];
 const current = state.plugins.find((item) => item.id === id && item.scope === scope);
 if (action === "install") {
-  const version = pluginVersion(id);
-  if (!version) done(1);
-  if (!current) state.plugins.push({ id, version, scope, enabled: true });
+  const source = pluginSource(id);
+  if (!source) done(1);
+  if (!current) state.plugins.push({ id, version: source.version, scope, enabled: true, installPath: cacheCopy(source) });
   save();
   done(0);
 }
 if (!current) done(1);
 if (action === "uninstall") state.plugins = state.plugins.filter((item) => item !== current);
 else if (action === "enable") current.enabled = true;
-else if (action === "update") current.version = pluginVersion(id);
-else done(2);
+else if (action === "update") {
+  const source = pluginSource(id);
+  if (!source) done(1);
+  if (source.version !== current.version) {
+    current.version = source.version;
+    if (process.env.FAKE_CLAUDE_KEEP_CACHE !== "1") current.installPath = cacheCopy(source);
+  }
+} else done(2);
 save();
 done(0);
 `,

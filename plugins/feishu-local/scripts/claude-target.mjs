@@ -1,16 +1,21 @@
 // Registers the installed plugin copy with Claude Code through the `claude` CLI.
 //
-// Claude loads a plugin from a directory marketplace in place, so the
-// marketplace must point at the installed copy (~/plugins/feishu-local), which
-// Codex uses too. Refreshing that copy is enough for new Claude sessions to see
-// updated skills. Every failure here is reported as a warning with manual
-// commands; it never undoes or blocks the Codex side.
+// The marketplace points at the installed copy (~/plugins/feishu-local), which
+// Codex uses too. Claude Code does not load skills from there: install and
+// update copy the plugin into Claude's cache, one directory per manifest
+// version, and sessions load that copy. `claude plugin update` refreshes the
+// cache only when the version changes, so the installed copy's Claude manifest
+// carries a content hash as build metadata (stampClaudeVersion). Every failure
+// here is reported as a warning with manual commands; it never undoes or
+// blocks the Codex side.
 
 import { constants as fsConstants } from "node:fs";
-import { accessSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { baseVersion, CLAUDE_STAMP_PREFIX } from "./checks.mjs";
 
 export const CLAUDE_PLUGIN_NAME = "feishu-local";
 export const CLAUDE_MARKETPLACE_NAME = "feishu-local";
@@ -111,6 +116,67 @@ function readManifestVersion(pluginPath) {
   }
 }
 
+const HOST_MANIFESTS = new Set([".claude-plugin/plugin.json", ".codex-plugin/plugin.json"]);
+
+// Hash of everything Claude would copy into its cache, apart from the version
+// fields that carry build metadata: identical content gives the same hash
+// whatever the Codex cachebuster or an earlier stamp wrote.
+function contentHash(pluginPath) {
+  const hash = createHash("sha256");
+  const walk = (dir, prefix) => {
+    for (const name of readdirSync(dir).sort()) {
+      if (name === ".DS_Store") continue;
+      const path = join(dir, name);
+      const relativePath = prefix ? `${prefix}/${name}` : name;
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) {
+        walk(path, relativePath);
+        continue;
+      }
+      let body;
+      if (stat.isSymbolicLink()) {
+        body = Buffer.from(`symlink:${readlinkSync(path)}`);
+      } else if (HOST_MANIFESTS.has(relativePath)) {
+        const manifest = JSON.parse(readFileSync(path, "utf8"));
+        body = Buffer.from(JSON.stringify({ ...manifest, version: baseVersion(manifest.version) }));
+      } else {
+        body = readFileSync(path);
+      }
+      hash.update(`${relativePath}\0${body.length}\0`);
+      hash.update(body);
+    }
+  };
+  walk(pluginPath, "");
+  return hash.digest("hex").slice(0, 12);
+}
+
+// Writes `<base>+claude.<content hash>` into the Claude manifest at
+// `pluginPath` and returns it. Claude caches plugins per version, so this is
+// what makes changed content reach new Claude sessions.
+export function stampClaudeVersion(pluginPath) {
+  const manifestPath = join(pluginPath, ".claude-plugin", "plugin.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const version = `${baseVersion(manifest.version)}+${CLAUDE_STAMP_PREFIX}${contentHash(pluginPath)}`;
+  if (manifest.version !== version) {
+    const temporary = `${manifestPath}.tmp-${process.pid}`;
+    writeFileSync(temporary, `${JSON.stringify({ ...manifest, version }, null, 2)}\n`, { mode: 0o644 });
+    renameSync(temporary, manifestPath);
+  }
+  return version;
+}
+
+// The copy Claude sessions actually load. Null when Claude reports no cache
+// path; otherwise a problem when that copy is missing or older than `version`.
+function cacheProblem(entry, version) {
+  if (typeof entry?.installPath !== "string" || !version) return null;
+  const cached = readManifestVersion(entry.installPath);
+  if (cached === version) return null;
+  return {
+    text: `Claude 缓存副本 ${entry.installPath} 的版本为 ${cached ?? "未知"}，应为 ${version}`,
+    command: `claude plugin update ${CLAUDE_PLUGIN_ID} --scope ${entry.scope ?? "user"}`,
+  };
+}
+
 function duplicateInstalls(plugins) {
   return plugins.filter(
     (item) => typeof item?.id === "string" && item.id.startsWith(`${CLAUDE_PLUGIN_NAME}@`) && item.id !== CLAUDE_PLUGIN_ID && item.enabled !== false,
@@ -157,6 +223,9 @@ function verifyRegistration({ claude, pluginPath, expectEnabled, version }) {
   }
   if (version && entry.version !== version) {
     problems.push({ text: `记录的版本为 ${entry.version ?? "未知"}，应为 ${version}`, command: `claude plugin update ${CLAUDE_PLUGIN_ID} --scope user` });
+  } else {
+    const stale = cacheProblem(entry, version);
+    if (stale) problems.push(stale);
   }
   const errors = loadErrors(entry);
   if (errors.length) problems.push({ text: `加载错误: ${errors.join("; ")}` });
@@ -166,7 +235,8 @@ function verifyRegistration({ claude, pluginPath, expectEnabled, version }) {
 // mode "install" must leave the plugin enabled; mode "update" keeps the enabled
 // state the user chose. Returns true only when Claude's re-read state matches
 // that target: marketplace at `pluginPath`, the exact user-scope ID, the
-// manifest version, the expected enabled state and no load errors.
+// manifest version in both the record and Claude's cache copy, the expected
+// enabled state and no load errors.
 export function registerWithClaude({ claude, pluginPath, mode = "install", log = console.log }) {
   if (!claude) {
     log(`[WARN] 未找到 claude CLI，未注册 Claude Code 插件。\n${manualInstallHint(pluginPath)}`);
@@ -232,7 +302,13 @@ export function registerWithClaude({ claude, pluginPath, mode = "install", log =
   for (const duplicate of duplicateInstalls(after)) {
     log(`[WARN] Claude Code 中还启用了 ${duplicate.id}，会与 ${CLAUDE_PLUGIN_ID} 提供重复的 Skills。可运行: claude plugin disable ${duplicate.id}`);
   }
-  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${entry.enabled ? "已启用" : "已禁用"}），从 ${pluginPath} 加载；新会话或 /reload-plugins 后生效。`);
+  // Installs in other scopes keep their own cached version until updated from
+  // their project directory.
+  for (const stale of after.filter((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope !== "user" && item.version !== version)) {
+    const where = stale.projectPath ? `在 ${stale.projectPath} 中` : "在对应项目目录中";
+    log(`[WARN] ${describeInstall(stale)}仍使用版本 ${stale.version ?? "未知"}。${where}运行: claude plugin update ${CLAUDE_PLUGIN_ID} --scope ${stale.scope}`);
+  }
+  log(`[OK] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已注册（${entry.enabled ? "已启用" : "已禁用"}），版本 ${entry.version}；新会话或 /reload-plugins 后生效。`);
   return true;
 }
 
@@ -349,9 +425,14 @@ export function reportClaudeStatus({ claude, pluginPath, log = console.log }) {
   const entry =
     plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID && item?.scope === "user") ?? plugins.find((item) => item?.id === CLAUDE_PLUGIN_ID);
   const errors = loadErrors(entry);
+  const version = readManifestVersion(pluginPath);
+  const stale = entry && version && entry.version !== version
+    ? { text: `Claude 记录的版本为 ${entry.version ?? "未知"}，安装副本为 ${version}`, command: `claude plugin update ${CLAUDE_PLUGIN_ID} --scope ${entry.scope ?? "user"}` }
+    : cacheProblem(entry, version);
   if (!entry) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 未安装`);
   else if (errors.length) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 加载错误: ${errors.join("; ")}`);
   else if (entry.enabled === false) log(`[WARN] Claude Code 插件 ${CLAUDE_PLUGIN_ID} 已禁用`);
+  else if (stale) log(`[WARN] Claude Code 会话仍在使用旧内容：${stale.text}。运行 install.command，或: ${stale.command}`);
   else log(`[OK] Claude Code 插件: ${CLAUDE_PLUGIN_ID} (${entry.scope ?? "unknown"})`);
   for (const duplicate of duplicateInstalls(plugins)) {
     log(`[WARN] 发现重复启用的插件 ${duplicate.id}`);

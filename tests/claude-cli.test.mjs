@@ -5,7 +5,7 @@
 // Skipped when no `claude` executable is available.
 
 import assert from "node:assert/strict";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -13,6 +13,11 @@ import { ROOT, copyRepository, isolatedEnv, realConfigSnapshot, writeFakeCodex, 
 
 const ID = "feishu-local@feishu-local";
 const SKILLS = ["feishu-office", "lark-doc", "lark-drive", "lark-shared", "lark-sheets", "lark-wiki"];
+const ROUTING = join("plugins", "feishu-local", "skills", "feishu-office", "references", "routing.md");
+
+function claudeVersionAt(pluginDir) {
+  return JSON.parse(readFileSync(join(pluginDir, ".claude-plugin", "plugin.json"), "utf8")).version;
+}
 
 function findClaude() {
   const candidates = [...(process.env.PATH ?? "").split(":").filter(Boolean).map((dir) => join(dir, "claude")), join(homedir(), ".local", "bin", "claude")];
@@ -100,11 +105,25 @@ try {
     assert.equal(existsSync(join(installedCopy, "skills", skill, "SKILL.md")), true, `installed copy lacks ${skill}`);
     assert.equal(existsSync(join(entry.installPath, "skills", skill, "SKILL.md")), true, `Claude cache lacks ${skill}`);
   }
+  // Sessions load the cache copy, which carries the installed copy's content stamp.
+  const firstStamp = claudeVersionAt(installedCopy);
+  assert.match(firstStamp, /^0\.1\.0\+claude\.[0-9a-f]{12}$/);
+  assert.equal(entry.version, firstStamp);
+  assert.equal(claudeVersionAt(entry.installPath), firstStamp);
 
   const again = manager(cloneManager, "install");
   assert.equal(again.status, 0, again.output);
   assert.equal(listJson("plugin", "list").filter((item) => item.id === ID).length, 1);
   assert.equal(listJson("plugin", "marketplace", "list").filter((item) => item.name === "feishu-local").length, 1);
+
+  // A content change without a version bump still reaches the copy Claude loads.
+  appendFileSync(join(clone, ROUTING), "\nCache refresh probe for the Claude CLI test.\n");
+  const contentOnly = manager(cloneManager, "install");
+  assert.equal(contentOnly.status, 0, contentOnly.output);
+  entry = listJson("plugin", "list").find((item) => item.id === ID && item.scope === "user");
+  assert.notEqual(entry.version, firstStamp);
+  assert.equal(entry.version, claudeVersionAt(installedCopy));
+  assert.match(readFileSync(join(entry.installPath, "skills", "feishu-office", "references", "routing.md"), "utf8"), /Cache refresh probe for the Claude CLI test\./);
 
   // A version bump in the clone reaches Claude's recorded version on update.
   for (const [file, next] of [[".claude-plugin", "0.1.1"], [".codex-plugin", "0.1.1"]]) {
@@ -115,7 +134,9 @@ try {
   }
   const update = manager(cloneManager, "update");
   assert.equal(update.status, 0, update.output);
-  assert.equal(listJson("plugin", "list").find((item) => item.id === ID).version, "0.1.1");
+  entry = listJson("plugin", "list").find((item) => item.id === ID);
+  assert.match(entry.version, /^0\.1\.1\+claude\.[0-9a-f]{12}$/);
+  assert.equal(claudeVersionAt(entry.installPath), entry.version);
 
   // The clone can go away; Claude keeps loading the installed copy.
   rmSync(clone, { recursive: true, force: true });
@@ -164,6 +185,21 @@ try {
   mkdirSync(project, { recursive: true });
   const projectInstall = claudeIn(project, "plugin", "install", ID, "--scope", "project");
   assert.equal(projectInstall.status, 0, projectInstall.output);
+  // New content reaches the user scope; the project install keeps its cached
+  // version, and install prints the command that updates it.
+  clones += 1;
+  const changed = copyRepository(join(sandbox, `feishu codex clone ${clones}`));
+  appendFileSync(join(changed, ROUTING), "\nProject scope probe.\n");
+  const changedInstall = manager(join(changed, "plugins", "feishu-local", "scripts", "manager.mjs"), "install");
+  assert.equal(changedInstall.status, 0, changedInstall.output);
+  assert.match(
+    changedInstall.output,
+    /（project: [^）]*demo project）仍使用版本 0\.1\.0\+claude\.[0-9a-f]{12}。在 [^\n]*demo project 中运行: claude plugin update feishu-local@feishu-local --scope project/,
+  );
+  assert.equal(claudeIn(project, "plugin", "update", ID, "--scope", "project").status, 0);
+  const projectEntry = JSON.parse(claudeIn(project, "plugin", "list", "--json").stdout).find((item) => item.id === ID && item.scope === "project");
+  assert.equal(projectEntry.version, claudeVersionAt(installedCopy));
+  assert.match(readFileSync(join(projectEntry.installPath, "skills", "feishu-office", "references", "routing.md"), "utf8"), /Project scope probe\./);
   const keptForProject = manager(installedManager, "uninstall");
   assert.equal(keptForProject.status, 0, keptForProject.output);
   assert.match(keptForProject.output, /仍被 feishu-local@feishu-local（project: /);

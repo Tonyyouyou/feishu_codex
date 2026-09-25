@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -24,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { applyOverlay, checkOverlay, checkPolicy } from "./overlay.mjs";
 import { checkClaudeManifest, checkMarketplace, checkSkills, checkWrapperText } from "./checks.mjs";
 import { runUpdate } from "./sync.mjs";
-import { registerWithClaude, reportClaudeStatus, resolveClaude, unregisterFromClaude } from "./claude-target.mjs";
+import { registerWithClaude, reportClaudeStatus, resolveClaude, stampClaudeVersion, unregisterFromClaude } from "./claude-target.mjs";
 
 const PLUGIN_NAME = "feishu-local";
 const PERSONAL_MARKETPLACE_PATH = join(homedir(), ".agents", "plugins", "marketplace.json");
@@ -209,7 +210,7 @@ function validateSource() {
 
   const marketplace = checkMarketplace(SOURCE_PLUGIN_PATH);
   const errors = [
-    ...checkClaudeManifest(SOURCE_PLUGIN_PATH, manifest),
+    ...checkClaudeManifest(SOURCE_PLUGIN_PATH, manifest, { allowStamp: runsFromInstalledCopy() }),
     ...marketplace.errors,
     ...checkSkills(skillRoot, ["feishu-office", ...lock.larkCli.skills]),
     ...checkOverlay(skillRoot),
@@ -232,8 +233,19 @@ function personalMarketplaceEntry() {
   };
 }
 
-// Claude Code reads the installed copy in place, so build the new copy next to
-// it and swap directories instead of deleting the live copy before copying.
+// Compared by real path: Node reports this script under /private/var while
+// HOME may say /var. A symlinked installed copy never counts.
+function runsFromInstalledCopy() {
+  try {
+    return !lstatSync(TARGET_PLUGIN_PATH).isSymbolicLink() && realpathSync(TARGET_PLUGIN_PATH) === realpathSync(SOURCE_PLUGIN_PATH);
+  } catch {
+    return false;
+  }
+}
+
+// Codex and Claude's marketplace both read the installed copy, so build the new
+// copy (with its Claude version stamp) next to it and swap directories instead
+// of deleting the live copy before copying.
 function replaceInstalledCopy() {
   const incoming = `${TARGET_PLUGIN_PATH}.incoming-${process.pid}`;
   const outgoing = `${TARGET_PLUGIN_PATH}.outgoing-${process.pid}`;
@@ -241,6 +253,7 @@ function replaceInstalledCopy() {
   rmSync(incoming, { recursive: true, force: true });
   rmSync(outgoing, { recursive: true, force: true });
   cpSync(SOURCE_PLUGIN_PATH, incoming, { recursive: true, force: true });
+  stampClaudeVersion(incoming);
   const hadPrevious = existsSync(TARGET_PLUGIN_PATH);
   if (hadPrevious) renameSync(TARGET_PLUGIN_PATH, outgoing);
   try {
@@ -258,9 +271,8 @@ function installIntoPersonalMarketplace() {
     fail(`拒绝覆盖符号链接 ${TARGET_PLUGIN_PATH}`);
   }
 
-  if (resolve(SOURCE_PLUGIN_PATH) !== resolve(TARGET_PLUGIN_PATH)) {
-    replaceInstalledCopy();
-  }
+  if (runsFromInstalledCopy()) stampClaudeVersion(TARGET_PLUGIN_PATH);
+  else replaceInstalledCopy();
 
   for (const name of ["manager.mjs", "install.command", "setup.command", "doctor.command", "update.command", "uninstall.command", "validate.command"]) {
     const scriptPath = join(TARGET_PLUGIN_PATH, "scripts", name);
@@ -596,8 +608,9 @@ function uninstall() {
   if (codex) {
     run(codex, ["plugin", "remove", `${PLUGIN_NAME}@${marketplaceName}`], { allowFailure: true });
   }
-  // Claude loads the plugin in place from the installed copy, so the copy is
-  // deleted only when Claude is known to have no remaining use for it.
+  // Claude's marketplace record points at the installed copy, and installs in
+  // other scopes still install and update from it, so the copy is deleted only
+  // when Claude is known to have no remaining use for it.
   const claudeCleanup = unregisterFromClaude({ claude: resolveClaude(resolveCommand), pluginPath: TARGET_PLUGIN_PATH });
   if (claudeCleanup.keepSource) {
     console.log(`[WARN] 已保留安装副本 ${TARGET_PLUGIN_PATH}。处理完上述 Claude Code 注册后重新运行 uninstall.command 即可删除。`);
