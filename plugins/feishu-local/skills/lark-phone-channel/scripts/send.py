@@ -9,6 +9,7 @@
   python3 -I send.py --image /abs/path/plot.png   # or --file /abs/path/report.pdf (text, if any, goes first)
   python3 -I send.py --chat oc_xxx --text "..."   # a group made for this session
   python3 -I send.py --to-owner --text "..."      # first contact: opens the bot's p2p chat and remembers it
+  python3 -I send.py --reply-to om_xxx --text "..."  # quote-reply in that message's chat (main chat, not a thread)
   python3 -I send.py --as user --chat oc_xxx ...  # as the owner, only where they said so; prefixed 【Claude 代 <owner> 发】
 
 Prints SENT <message_id> per message. --dry-run prints the requests instead of sending.
@@ -34,6 +35,8 @@ def main() -> None:
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--chat", help="chat id (oc_...); default: the bot's p2p chat with the owner")
     where.add_argument("--to-owner", action="store_true", help="send to the owner by open_id (first contact)")
+    where.add_argument("--reply-to", metavar="OM_ID",
+                       help="quote-reply to this message in its own chat (shown in the main chat, not in a thread)")
     ap.add_argument("--as", dest="ident", choices=["bot", "user"], default="bot")
     ap.add_argument("--text", help="message text (default: read stdin when it is not a terminal)")
     ap.add_argument("--markdown", action="store_true", help="send the text as markdown (Feishu post)")
@@ -62,7 +65,9 @@ def main() -> None:
     if len(text.encode()) > MAX_TEXT_BYTES:
         ap.error(f"text over {MAX_TEXT_BYTES} bytes: write it to a file and send it with --file")
 
-    if a.to_owner:
+    if a.reply_to:
+        target = ["--message-id", a.reply_to]
+    elif a.to_owner:
         target = ["--user-id", cfg["owner_open_id"]]
     else:
         chat = a.chat or cfg.get("default_chat")
@@ -83,7 +88,8 @@ def main() -> None:
     minute = time.strftime("%Y%m%d%H%M", time.gmtime())
     for kind, value, cwd in sends:
         key = "lpc" + hashlib.sha1("|".join([*target, kind, value, minute]).encode()).hexdigest()[:40]
-        args = ["im", "+messages-send", "--as", a.ident, *target, kind, value, "--idempotency-key", key]
+        verb = "+messages-reply" if a.reply_to else "+messages-send"
+        args = ["im", verb, "--as", a.ident, *target, kind, value, "--idempotency-key", key]
         if a.dry_run:
             args.append("--dry-run")
             p = common.subprocess.run(["lark-cli", *args], capture_output=True, text=True, env=common.ENV, cwd=cwd)
